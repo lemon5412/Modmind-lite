@@ -1,12 +1,16 @@
 import { createContext, createElement, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronLeft, ChevronRight, Copy, Download, Expand, ImageOff, X } from 'lucide-react'
+import { liteEdition } from '../../../shared/edition'
+import WebPreviewCards, { collectWebLinks } from './WebPreviewCards'
 import { renderWorkbenchMarkdown } from '../workbenchMarkdown'
 import ResourceImagePreview from './ResourceImagePreview'
 import './reply-images.css'
 import { ReplyModelCard, ReplyModelDialog, type ReplyModelSelection } from './ReplyModels'
 
 type Preview = { src: string; path: string; caption: string }
+import { BuildFileLink, ReplyBuildArtifact } from './BuildArtifactResult'
+
 const ImageContext = createContext<{ projectPath?: string; read: (path: string) => Promise<string>; open: (image: Preview) => void; openModel: (model: ReplyModelSelection) => void } | null>(null)
 
 export function ReplyImagesProvider({ projectPath, children }: { projectPath?: string; children: ReactNode }): React.JSX.Element {
@@ -30,20 +34,28 @@ export function ReplyImagesProvider({ projectPath, children }: { projectPath?: s
   return <ImageContext.Provider value={context}>{children}{preview ? <ReplyImageDialog image={preview} onClose={() => setPreview(undefined)} /> : null}{model ? <ReplyModelDialog selection={model} onClose={() => setModel(undefined)} /> : null}</ImageContext.Provider>
 }
 
-function ReplyImageDialog({ image, onClose }: { image: Preview; onClose: () => void }): React.JSX.Element {
+export function ReplyImageDialog({ image, onClose }: { image: Preview; onClose: () => void }): React.JSX.Element {
   const dialog = useRef<HTMLDialogElement>(null)
+  const backdropPress = useRef<{ x: number; y: number }>()
   useEffect(() => {
     const element = dialog.current!
     const previous = document.activeElement as HTMLElement | null
     element.showModal()
     return () => { element.close(); if (previous?.isConnected) previous.focus({ preventScroll: true }) }
   }, [])
-  return createPortal(<dialog ref={dialog} className="reply-image-dialog" aria-label={`查看图片：${image.caption}`} onCancel={event => { event.preventDefault(); onClose() }} onClick={event => { if (event.target === event.currentTarget) onClose() }}>
-    <div className="reply-image-dialog-content">
-      <header><div><strong>{image.caption}</strong><span title={image.path}>{image.path}</span></div><button type="button" className="icon-button" aria-label="关闭图片" title="关闭（Esc）" onClick={onClose} autoFocus><X size={20} /></button></header>
-      <ResourceImagePreview src={image.src} name={image.caption} />
-      <footer>滚轮或双指缩放 · 拖动查看细节 · 点击百分比恢复原始大小</footer>
-    </div>
+  return createPortal(<dialog ref={dialog} className="chat-image-lightbox" aria-label={`查看图片：${image.caption}`}
+    aria-description="点击图片外部或按 Esc 关闭" onCancel={event => { event.preventDefault(); onClose() }}
+    onPointerDownCapture={event => {
+      backdropPress.current = event.isPrimary && event.button === 0 && !(event.target instanceof HTMLImageElement)
+        ? { x: event.clientX, y: event.clientY } : undefined
+    }}
+    onPointerCancel={() => { backdropPress.current = undefined }}
+    onClick={event => {
+      const start = backdropPress.current
+      backdropPress.current = undefined
+      if (start && !(event.target instanceof HTMLImageElement) && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 5) onClose()
+    }}>
+    <ResourceImagePreview src={image.src} name={image.caption} imageOnly />
   </dialog>, document.body)
 }
 
@@ -66,7 +78,7 @@ function ReplyImage({ path, caption }: { path: string; caption: string }): React
   </button>
 }
 
-type ReplyMarkdownProps = { content: string; className?: string; onSource?: (href: string) => void }
+type ReplyMarkdownProps = { webCards?: boolean; content: string; className?: string; onSource?: (href: string) => void }
 const REPLY_PAGE_CHARS = 12_000
 
 type ReplyPage = { start: number; end: number; fence: string }
@@ -94,7 +106,7 @@ function replyPages(content: string): ReplyPage[] {
   return pages
 }
 
-function LongReply({ content, className, onSource }: ReplyMarkdownProps): React.JSX.Element {
+function LongReply({ content, className, onSource, webCards }: ReplyMarkdownProps): React.JSX.Element {
   const pages = useMemo(() => replyPages(content), [content])
   const [selected, setSelected] = useState(0)
   const [fullOpen, setFullOpen] = useState(false)
@@ -103,7 +115,7 @@ function LongReply({ content, className, onSource }: ReplyMarkdownProps): React.
   const preview = `${part.fence ? `${part.fence}\n` : ''}${content.slice(part.start, part.end)}`
   return <div className="reply-long-message">
     <div className="reply-long-toolbar"><span>长回复 · 第 {page + 1} / {pages.length} 段</span><button type="button" aria-label="上一段回复" disabled={page === 0} onClick={() => setSelected(page - 1)}><ChevronLeft size={14} /></button><button type="button" aria-label="下一段回复" disabled={page === pages.length - 1} onClick={() => setSelected(page + 1)}><ChevronRight size={14} /></button><button type="button" onClick={() => setFullOpen(true)}>阅读全文</button></div>
-    <ReplyMarkdownPage content={preview} className={className} onSource={onSource} />
+    <ReplyMarkdownPage webCards={webCards} content={preview} className={className} onSource={onSource} />
     {fullOpen ? <ReplyTextDialog content={content} pages={pages} initialPage={page} onClose={() => setFullOpen(false)} /> : null}
   </div>
 }
@@ -154,9 +166,10 @@ export const ReplyMarkdown = memo(function ReplyMarkdown(props: ReplyMarkdownPro
   return props.content.length > REPLY_PAGE_CHARS * 2 ? <LongReply {...props} /> : <ReplyMarkdownPage {...props} />
 })
 
-const ReplyMarkdownPage = memo(function ReplyMarkdownPage({ content, className = 'markdown-message', onSource }: ReplyMarkdownProps): React.JSX.Element {
+const ReplyMarkdownPage = memo(function ReplyMarkdownPage({ content, className = 'markdown-message', onSource, webCards }: ReplyMarkdownProps): React.JSX.Element {
   const context = useContext(ImageContext)
-  const html = useMemo(() => renderWorkbenchMarkdown(content, !!onSource), [content, !!onSource])
+  const artifact = useContext(ReplyBuildArtifact)
+  const html = useMemo(() => renderWorkbenchMarkdown(content, !!onSource, context?.projectPath), [content, !!onSource, context?.projectPath])
   const children = useMemo(() => {
     // Only parse our escaped Markdown output. Stable React keys retain loaded
     // media and camera state while later text streams into the same reply.
@@ -168,6 +181,18 @@ const ReplyMarkdownPage = memo(function ReplyMarkdownPage({ content, className =
       const key = `${parentKey}/${index}`
       if (node.dataset.replyModel) return <span key={key} className="reply-model-slot"><ReplyModelCard projectPath={context?.projectPath} path={node.dataset.replyModel} caption={node.dataset.imageCaption ?? ''} onExpand={value => context?.openModel(value)} /></span>
       if (node.dataset.replyImage) return <span key={key} className="reply-image-slot"><ReplyImage path={node.dataset.replyImage} caption={node.dataset.imageCaption ?? ''} /></span>
+      if (node.dataset.projectFile) {
+        const file = node.dataset.projectFile
+        const label = render(node.childNodes, key)
+        return context?.projectPath ? <BuildFileLink key={key} projectPath={context.projectPath}
+          target={{ path: file, artifactId: artifact?.path === file ? artifact.id : undefined }}>{label}</BuildFileLink> : label
+      }
+      if (artifact && context?.projectPath && node.tagName === 'CODE' && node.parentElement?.tagName !== 'PRE' && !node.closest('a, [data-project-file]')) {
+        const shown = (node.textContent ?? '').trim().replaceAll('\\', '/')
+        if ([artifact.path, './' + artifact.path, artifact.path.split('/').at(-1), context.projectPath.replaceAll('\\', '/') + '/' + artifact.path].includes(shown)) {
+          return <BuildFileLink key={key} target={{ path: artifact.path, artifactId: artifact.id }} projectPath={context.projectPath}>{node.textContent}</BuildFileLink>
+        }
+      }
       const props: Record<string, unknown> = { key }
       for (const attribute of Array.from(node.attributes)) {
         if (attribute.name === 'class') props.className = attribute.value
@@ -179,7 +204,7 @@ const ReplyMarkdownPage = memo(function ReplyMarkdownPage({ content, className =
       if (container !== tag) props.className = 'reply-media-paragraph'
       return createElement(container, props, ...(node.childNodes.length ? render(node.childNodes, key) : []))
     })
-    return render(template.content.childNodes)
-  }, [html, context])
+    return <>{render(template.content.childNodes)}{webCards && liteEdition && <WebPreviewCards links={collectWebLinks(template.content)} />}</>
+  }, [html, context, webCards, artifact])
   return <div className={className} onClick={event => { const source = (event.target as HTMLElement).closest<HTMLElement>('[data-source]')?.dataset.source; if (source) onSource?.(source) }}>{children}</div>
 })

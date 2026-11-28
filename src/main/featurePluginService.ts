@@ -19,7 +19,7 @@ import { sameProjectPath } from './projectPath'
 import { retryTransientFileLock } from './fileLockRetry'
 import type { ProjectInfo } from '../shared/types'
 import { featureActionApplies, featureDefinitionApplies } from '../shared/featureApplicability'
-import type { FeatureProjectStatus } from '../shared/featurePlugins'
+import type { FeatureNavigationEntry, FeatureProjectStatus } from '../shared/featurePlugins'
 import { FEATURE_PLUGIN_API, FEATURE_PLUGIN_UNPACKED_LIMIT, type FeaturePluginManifest, type FeaturePluginRecord, type FeaturePluginDefinition, type FeaturePluginCatalogEntry, type FeaturePluginDiscoveredTool, type FeaturePluginInvocationContext, type FeaturePluginRuntime, type FeaturePluginSurface } from '../shared/featurePlugins'
 
 const idPattern = /^[a-z][a-z0-9-]{0,63}$/
@@ -105,6 +105,23 @@ export class FeaturePluginService {
     if (!record?.enabled || record.error || ancestors.has(id)) return false
     const seen = new Set(ancestors).add(id)
     return (this.manifests.get(id)?.dependencies ?? []).every(dependency => this.enabled(dependency, seen))
+  }
+  navigation(): FeatureNavigationEntry[] {
+    const result: FeatureNavigationEntry[] = []
+    for (const record of this.records.values()) {
+      const base = { pluginId: record.id, enabled: record.enabled }
+      const manifest = this.enabled(record.id) ? this.manifests.get(record.id) : undefined
+      for (const view of manifest?.views ?? []) {
+        result.push({ ...base, kind: 'page', id: view.id, label: view.label, icon: view.icon })
+      }
+      for (const studio of manifest?.studios ?? []) {
+        result.push({ ...base, kind: 'studio', id: studio.id, label: studio.name })
+      }
+      if (!manifest?.views?.length && !manifest?.studios?.length) {
+        result.push({ ...base, kind: 'package', id: record.id, label: record.name })
+      }
+    }
+    return result
   }
   catalog(): FeaturePluginCatalogEntry[] {
     const definitions = new Map((this.host.catalog ?? BUILTIN_FEATURE_CATALOG).map(entry => [entry.id, entry]))

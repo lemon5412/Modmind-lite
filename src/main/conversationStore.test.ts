@@ -40,7 +40,7 @@ describe('ConversationStore', () => {
     await store.ensureProjection(project, { id, surface: 'workspace' })
     await store.appendUser(project, id, 0, 'first', 'must remain')
     const buckets = await fs.readdir(path.join(userData, 'workbench-journal'))
-    const primary = path.join(project, '.modmind', 'workbench-journal', id, 'events.jsonl')
+    const primary = path.join(project, '.modmind', 'workbench-store', 'journals', id, 'events.jsonl')
     await fs.rm(path.join(userData, 'workbench-journal', buckets[0], id, 'events.jsonl'))
     await fs.rm(path.join(project, '.modmind', 'conversations-v3', `${id}.jsonl`))
     const reopened = new ConversationStore(new WorkbenchDataStore(userData)); stores.push(reopened)
@@ -373,7 +373,7 @@ describe('ConversationStore', () => {
     const event = { eventId: 'legacy-event', conversationId: 'ws-a', generation: 0, turnId: 'turn-a', sequence: 1, kind: 'user' as const, time: 'T1', payload: { prompt: 'keep' } }
     await data.write(project, '.modmind/conversations-v2/ws-a.json', JSON.stringify({ ...created, lastSequence: 1, events: [event] }))
     expect((await store.read(project, 'ws-a'))?.events).toEqual([event])
-    await fs.writeFile(path.join(project, '.modmind', 'workbench-journal', 'ws-a', 'events.jsonl'), '{torn', 'utf8')
+    await fs.writeFile(path.join(project, '.modmind', 'workbench-store', 'journals', 'ws-a', 'events.jsonl'), '{torn', 'utf8')
     await fs.writeFile(path.join(project, '.modmind', 'conversations-v3', 'ws-a.jsonl'), '{torn', 'utf8')
     const recovered = await new ConversationStore(new WorkbenchDataStore(userData)).read(project, 'ws-a')
     expect(recovered?.events).toEqual([event])

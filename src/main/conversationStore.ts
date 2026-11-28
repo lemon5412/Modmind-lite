@@ -10,6 +10,8 @@ import type {
   ConversationSummary,
   PipelineEvent
 } from '../shared/types'
+import { recentReplyRate } from './recentReplyRate'
+import type { RecentReplyRate } from '../shared/types'
 import { WorkbenchDataStore } from './workbenchDataStore'
 import { ConversationProjectionPages } from './conversationProjectionPages'
 import type { ConversationHistoryPage, ConversationHistoryPageInput } from '../shared/types'
@@ -344,6 +346,23 @@ export class ConversationStore {
   }
   appendProgress(projectPath: string, event: PipelineEvent): Promise<PipelineEvent> { return this.appendRouted(projectPath, 'progress', event) as Promise<PipelineEvent> }
   appendOutput(projectPath: string, event: AiOutputEvent): Promise<AiOutputEvent> { return this.appendRouted(projectPath, 'output', event) as Promise<AiOutputEvent> }
+
+  private readonly replyRates = new Map<string, Promise<RecentReplyRate>>()
+
+  async recentReplyRate(projectPath: string, id: string): Promise<RecentReplyRate> {
+    const document = await this.readContext(projectPath, id)
+    if (!document) return { count: 0, tps: null }
+    const { generation } = document
+    const journal = journalKey(id)
+    const tail = await this.data.conversationJournalTail(projectPath, journal, id, generation)
+    const key = JSON.stringify([projectPath, id, generation, tail])
+    const cached = this.replyRates.get(key)
+    if (cached) return cached
+    const pending = recentReplyRate(tail, (after, limit) => this.data.conversationJournalPage(projectPath, journal, id, generation, after, limit))
+    if (this.replyRates.size >= 24) this.replyRates.delete(this.replyRates.keys().next().value!)
+    this.replyRates.set(key, pending)
+    try { return await pending } catch (error) { this.replyRates.delete(key); throw error }
+  }
 
   eventsSince(projectPath: string, conversationId: string, generation: number, afterSequence = 0, limit = PAGE_LIMIT): Promise<ConversationEventsPage> {
     return this.enqueue(projectPath, conversationId, async () => {

@@ -11,6 +11,9 @@ export type WorkbenchTimelineDiff = { path: string; added: number; removed: numb
 export type WorkbenchTimelineItem = {
   activity?: import('../../shared/aiActivity').AiActivity
   changedFiles?: string[]
+  buildArtifact?: import('../../shared/creationFeedback').BuildArtifactLink
+  replyArtifact?: import('../../shared/creationFeedback').BuildArtifactLink
+  buildPending?: boolean
   notice?: AiNotice
   id: string
   kind: 'user' | 'answer' | 'response' | 'thinking' | 'reasoning' | 'tool' | 'diff' | 'warning' | 'error' | 'start' | 'retry' | 'history' | 'status'

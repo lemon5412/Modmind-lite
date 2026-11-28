@@ -816,6 +816,8 @@
   "project:exportBackup": [
     "projectPath"
   ],
+  "project:buildArtifacts": ["projectPath"],
+  "project:fileLinkAction": ["projectPath", "target", "action"],
   "project:hasExportArtifact": [
     "projectPath"
   ],
@@ -1069,5 +1071,8 @@
   ],
   "window:setDetachedAlwaysOnTop": [
     "alwaysOnTop"
+  ],
+  "window:setFullScreen": [
+    "value"
   ]
 }

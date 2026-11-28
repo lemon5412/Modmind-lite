@@ -6,7 +6,9 @@ import MiniPaintEditor from './components/MiniPaintEditor'
 import * as theme from './theme'
 import type { FeaturePluginRecord, FeaturePluginCatalogEntry, FeaturePluginSurface } from '../../shared/featurePlugins'
 import { featurePageApplies } from '../../shared/featureApplicability'
-import { resolveFeatureModule } from './featurePluginDefinitions'
+import { featureNavigationIcon } from './featureNavigationIcons'
+import { Puzzle } from 'lucide-react'
+import { resolveFeatureContributions } from './featureContributions'
 import type { FeatureFileSnapshot, FeaturePageContext, FeatureRendererModule, FeaturePageDefinition, FeatureSettingsDefinition } from './featurePluginTypes'
 import type { UiMode } from '../../shared/types'
 
@@ -22,7 +24,13 @@ hostWindow.__modmindRegisterFeature = (id, module) => {
   if (assets.has(id) && module && typeof module === 'object') registered[id] = module
 }
 
-function resolveModule(record: FeaturePluginRecord): FeatureRendererModule { return resolveFeatureModule(record, registered[record.id]) }
+async function resolveModule(record: FeaturePluginRecord): Promise<FeatureRendererModule> {
+  if ((record.manifest?.views ?? []).every(view => featureNavigationIcon(view.icon))) {
+    return resolveFeatureContributions(record, registered[record.id], name => featureNavigationIcon(name) ?? Puzzle)
+  }
+  const { resolveFeatureModule } = await import('./featurePluginDefinitions')
+  return resolveFeatureModule(record, registered[record.id])
+}
 let refreshQueue = Promise.resolve()
 function publish(value: Snapshot): void { snapshot = value; listeners.forEach(listener => listener()) }
 function removeAssets(id: string): void { const entry = assets.get(id); entry?.script.remove(); entry?.style.remove(); assets.delete(id); delete registered[id] }
@@ -88,12 +96,14 @@ export function featureSettings(modules: Record<string, FeatureRendererModule>):
   })
 }
 
+const LocalGameTesting = React.lazy(() => import('./components/LocalGameTesting'))
+
 function FeatureRoute({ page, context }: { page: FeaturePageDefinition; context: FeaturePageContext }): React.JSX.Element | null {
   const [visited, setVisited] = React.useState(context.visible)
   React.useEffect(() => { if (context.visible) setVisited(true) }, [context.visible])
   if (!context.visible && (!page.keepAlive || !visited)) return null
   const Page = page.component
-  return <div className={page.className ?? 'keep-alive-route'} hidden={!context.visible}><FeaturePluginBoundary><React.Suspense fallback={<div className="editor-empty" role="status">正在载入…</div>}><Page {...context} /></React.Suspense></FeaturePluginBoundary></div>
+  return <div className={page.className ?? 'keep-alive-route'} hidden={!context.visible}><FeaturePluginBoundary><React.Suspense fallback={<div className="editor-empty" role="status">正在载入…</div>}>{page.id === 'minecraft' && context.project && ['fabric','quilt','forge','neoforge'].includes(context.project.loader) ? <LocalGameTesting project={context.project} quick={Boolean((context.routeData as {quickTest?: number} | undefined)?.quickTest)} exportPack={context.exportArtifact}><Page {...context} /></LocalGameTesting> : <Page {...context} />}</React.Suspense></FeaturePluginBoundary></div>
 }
 
 export function FeaturePluginRoutes({ pages, view, context, routeData }: { pages: FeaturePageDefinition[]; view: string; context: Omit<FeaturePageContext, 'visible'>; routeData: Record<string, unknown> }): React.JSX.Element {

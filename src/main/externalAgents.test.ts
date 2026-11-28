@@ -6,6 +6,7 @@ import { configureNativeFeatureServices } from './nativeFeatureServices'
 import { InspirationKnowledgeStore } from './inspirationKnowledgeStore'
 import { diagnosticJournal } from './diagnosticLog'
 import { readDiagnosticState } from './diagnosticState'
+import { liteEdition } from '../shared/edition'
 import { normalizeWorkbenchFeatures } from '../shared/workbenchFeatures'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { routingFixture } from './__fixtures__/quotaRouting'
@@ -1369,6 +1370,21 @@ describe('ModMind external agent MCP bridge', () => {
     return { executable, log }
   }
 
+  it.each([false, true])('starts the selected subagent mode without waiting for disabled tools (enabled=%s)', async enabled => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'modmind-mode-')); temporaryRoots.push(root)
+    const project = { name: 'Mode', path: root, loader: 'fabric', minecraftVersion: '1.21.1', namespace: 'mode', createdAt: '' } as ProjectInfo
+    const fake = await fakeAppServer(root)
+    const result = await runExternalAgent({ kind: 'codex', executable: fake.executable, forceCodexAppServer: true, project,
+      prompt: '检查工程', workflowGuidance: '按当前工作流制作', workbenchFeatures: normalizeWorkbenchFeatures({ subagents: enabled }),
+      maxAttempts: 1, env: { FAKE_APP_SERVER_LOG: fake.log, FAKE_WORKFLOW: enabled ? '1' : '' }, signal: AbortSignal.timeout(12_000),
+      bridge: { ...stubBridgeHandlers(project), workflowPlan: () => ({ coordinator: !enabled, requiredSkills: [] }),
+        workflowUndispatched: () => enabled ? [] : ['stale-receipt'] }, onOutput: vi.fn(), onProgress: vi.fn() })
+    expect(result.summary).toBe('完成')
+    const requests = (await fs.readFile(fake.log, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    expect(requests.filter(request => request.method === 'turn/start')).toHaveLength(1)
+    if (!enabled) expect(requests.find(request => request.method === 'thread/start')?.params.sandbox).not.toBe('read-only')
+  }, 16_000)
+
   it('publishes owned process snapshots with live output, file links, MCP progress and failed approval', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'modmind-native-activity-')); temporaryRoots.push(root)
     const project = { name: 'Activity', path: root, loader: 'fabric', minecraftVersion: '1.21.1', namespace: 'activity', createdAt: '' } as ProjectInfo
@@ -1643,6 +1659,7 @@ describe('ModMind external agent MCP bridge', () => {
     expect(resumed.params.developerInstructions).toContain('host supplies project')
     const turn = requests.find(r => r.method === 'turn/start')
     expect(turn.params.input[0].text).toContain('CURRENT_INSPIRATION_WORKFLOW_SENTINEL')
+    if (liteEdition) expect(turn.params.input[0].text).toContain('[build.gradle](build.gradle)')
   })
 
   it('preserves UTF-8 characters split between real app-server pipe chunks', async () => {
@@ -2892,11 +2909,11 @@ describe('ModMind external agent MCP bridge', () => {
     }
     const context = path.join(root, '.modmind', 'external-agents', 'agent-context.md')
     await fs.mkdir(path.dirname(context), {recursive: true})
-    await fs.writeFile(context, 'Project path: E:\\AAAMOD\\villagerwheretogo\n', 'utf8')
+    await fs.writeFile(context, 'Project path: E:\\SampleProjects\\sample-mod\n', 'utf8')
     await refreshExternalAgentContext(project)
     const content = await fs.readFile(context, 'utf8')
     expect(content).toContain(`Project path: ${root}`)
-    expect(content).not.toContain('E:\\AAAMOD\\villagerwheretogo')
+    expect(content).not.toContain('E:\\SampleProjects\\sample-mod')
   })
 
   it('does not resume legacy external sessions without a project path', async () => {

@@ -600,7 +600,17 @@ export interface ExistingModpackAnalysis {
   unresolvedDependencyCount: number
 }
 
+export interface AdoptionProgress {
+  id: string
+  phase: 'checking' | 'scanning' | 'copying' | 'finishing'
+  files?: number
+  totalFiles?: number
+  bytes?: number
+  totalBytes?: number
+}
+
 export interface ExistingProjectAnalysis {
+  copyPreview?: {files:number; bytes:number; skipped:string[]}
   minecraftVersions?: string[]
   loaders?: JavaLoaderKind[]
   studio?: { id: string; name: string; pluginId: string; available: boolean }
@@ -628,6 +638,8 @@ export interface ExistingProjectInspectionProgress {
 }
 
 export interface ExistingProjectAdoptInput extends ProjectCreateInput {
+  copyMode?: 'light' | 'full'
+  adoptionId?: string
   sourcePath: string
   namespace: string
 }
@@ -819,6 +831,7 @@ export interface DeviceConnectionState extends AccountAppearance {
   siteUrl?: string
   username?: string
   balanceCents?: string
+  walletBalanceCents?: string
   keyStatus?: DeviceKeyStatus
   frozenReason?: string | null
   checkedAt?: string
@@ -856,6 +869,7 @@ export interface McpBridgeState {
 }
 
 export interface AppVersionCheckResult {
+  portableRelease?: 'unpublished' | 'missing-asset' | 'ready'
   currentVersion: string
   latestVersion: string
   updateAvailable: boolean
@@ -1165,6 +1179,11 @@ export interface McmodDownloadResult {
 export interface GradleInstallation {
   path: string
   version?: string
+}
+
+export interface RecentReplyRate {
+  count: number
+  tps: number | null
 }
 
 export interface AiTokenUsage {
@@ -1644,8 +1663,13 @@ export interface ModMindApi {
     resolveClose: (choice: 'tray' | 'quit' | 'cancel', remember: boolean) => Promise<void>
     minimize: () => Promise<void>
     maximize: () => Promise<void>
+    getFullScreen: () => Promise<boolean>
+    setFullScreen: (value: boolean) => Promise<void>
+    onFullScreenChanged: (listener: (value: boolean) => void) => () => void
     close: () => Promise<void>
     openDetachedWindow: (target: DetachedWindowTarget, title: string) => Promise<DetachedWindowState>
+    resumeDetachedChat: () => Promise<void>
+    onResumeChat: (listener: (project: ProjectInfo, row: ConversationSummary) => void) => () => void
     getDetachedWindowState: () => Promise<DetachedWindowState | null>
     setDetachedWindowAlwaysOnTop: (alwaysOnTop: boolean) => Promise<DetachedWindowState>
   }
@@ -1684,11 +1708,14 @@ export interface ModMindApi {
     deleteProjectPermanent: (projectPath: string) => Promise<ProjectInfo[]>
     inspectExisting: (sourceType?: 'folder' | 'zip') => Promise<ExistingProjectInspection | null>
     onInspectionProgress: (listener: (progress: ExistingProjectInspectionProgress) => void) => () => void
+    onAdoptionProgress: (listener: (progress: AdoptionProgress) => void) => () => void
+    cancelAdoption: (id: string) => Promise<boolean>
     adoptExisting: (input: ExistingProjectAdoptInput) => Promise<ProjectInfo | null>
     current: () => Promise<ProjectInfo | null>
+    listChildren: (projectPath: string, relative: string) => Promise<FileNode[]>
     listFiles: (projectPath?: string) => Promise<FileNode[]>
     listImageAssets: () => Promise<ProjectImageAsset[]>
-    readImageAsset: (relativePath: string, projectPath?: string) => Promise<string>
+    readImageAsset: (relativePath: string, projectPath?: string, rendition?: 'thumbnail' | 'preview') => Promise<string>
     readModelAsset: (relativePath: string, projectPath: string) => Promise<import('./projectModels').ProjectModelPreview>
     readFile: (relativePath: string, projectPath?: string) => Promise<string>
     writeFile: (relativePath: string, content: string, projectPath?: string) => Promise<void>
@@ -1704,6 +1731,8 @@ export interface ModMindApi {
     /** Removes only ModMind-owned workbench data files under .modmind. */
     deleteWorkbenchData: (relativePath: string, projectPath?: string) => Promise<void>
     reveal: (relativePath?: string, projectPath?: string) => Promise<void>
+    buildArtifacts: (projectPath: string) => Promise<import('./creationFeedback').BuildArtifactLink[]>
+    fileLinkAction: (projectPath: string, target: import('./projectFileLinks').ProjectFileTarget, action: 'reveal' | 'menu') => Promise<void>
     hasExportArtifact: (projectPath?: string) => Promise<boolean>
     exportArtifact: (input?: { existing: true; projectPath: string }) => Promise<string | null>
     prepareIde: () => Promise<string[]>
@@ -1942,7 +1971,9 @@ export interface ModMindApi {
     saveView: (projectPath: string, conversationId: string, generation: number, view: ConversationDocument['view'], title?: string) => Promise<ConversationDocument>
     saveProjection?: (projectPath: string, conversationId: string, generation: number, view: ConversationDocument['view'], title?: string) => Promise<ConversationDocument>
     replaceView: (projectPath: string, conversationId: string, generation: number, view: ConversationDocument['view']) => Promise<ConversationDocument>
+    recentReplyRate: (projectPath: string, conversationId: string) => Promise<RecentReplyRate>
     eventsSince: (projectPath: string, conversationId: string, generation: number, afterSequence?: number, limit?: number) => Promise<ConversationEventsPage>
+    saveShare: (title: string, markdown: string) => Promise<void>
     fork: (projectPath: string, input: ConversationForkInput) => Promise<ConversationDocument>
     archive: (projectPath: string, conversationId: string, archived: boolean) => Promise<ConversationDocument>
     rename: (projectPath: string, conversationId: string, title: string) => Promise<ConversationDocument>

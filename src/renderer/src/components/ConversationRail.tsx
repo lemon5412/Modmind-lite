@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   Archive,
   Boxes,
@@ -14,10 +14,12 @@ import {
   FolderOpen,
   Gamepad2,
   History,
+  House,
   LayoutGrid,
   LoaderCircle,
   MessageSquareText,
   Moon,
+  PanelLeft,
   Pin,
   Search,
   Settings,
@@ -27,6 +29,7 @@ import {
   UserRound,
   type LucideIcon,
 } from 'lucide-react'
+import { liteEdition } from '../../../shared/edition'
 import type {
   AiProjectRun,
   AiSurface,
@@ -36,13 +39,19 @@ import type {
 } from '../../../shared/types'
 import type { NavigationEntry } from '../navigationDefinitions'
 import { useSidebarProjects } from './useSidebarProjects'
+import { InstalledFeatureList, type RailShortcut } from './InstalledFeatureNavigation'
+import { ThreadContextMenu, type ThreadAction } from './ThreadContextMenu'
+import { copyThreadTo, forkThread, threadSnapshot } from '../chatMenuActions'
+import { detachedChatTarget } from '../../../shared/detachedChat'
+import { usePromptDialog } from './InteractionDialogs'
+import { useThreadOrganization } from './useThreadOrganization'
 import './conversationRail.css'
 
-type Action = { label: string; run: () => void | Promise<unknown>; danger?: boolean }
+type Action = { label: string; run: () => void | Promise<unknown>; danger?: boolean; thread?: Entry }
 type Panel = 'home' | 'chats' | 'settings'
 type Entry = { project: ProjectInfo; row: ConversationSummary }
 type Menu = {
-  kind: 'context' | 'tools' | 'account'
+  kind: 'context' | 'tools' | 'account' | 'surface'
   anchor: HTMLElement
   x: number
   y: number
@@ -50,6 +59,8 @@ type Menu = {
   focus: boolean
 }
 interface Props {
+  installed: RailShortcut[]
+  onInstalled: (item: RailShortcut) => void
   tools: NavigationEntry[]
   pinIds: string[]
   onPin: (id: string) => void
@@ -70,6 +81,7 @@ interface Props {
   view: string
   surface: AiSurface
   showChats: boolean
+  onToggleChats?: () => void
   selected?: string
   onNavigate: (panel: Panel) => void
   onTab: (tab: AiSurface) => void
@@ -113,10 +125,16 @@ export function ConversationRail(props: Props) {
   const [searchOpen, setSearchOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [folded, setFolded] = useState(new Set<string>())
+  const [showAll, setShowAll] = useState(new Set<string>())
+  const toggleEl = useRef<HTMLButtonElement>(null)
+  const focusToggle = useRef(false)
   const [library, setLibrary] = useState<RecentProjectEntry[]>([])
   const [error, setError] = useState('')
   const [version, bump] = useState(0)
   const [menu, setMenu] = useState<Menu>()
+  const thread = menu?.actions?.[0]?.thread
+  const organization = useThreadOrganization()
+  const {prompt, dialog: threadPrompt} = usePromptDialog()
   const [editing, setEditing] = useState<Entry>()
   const [name, setName] = useState('')
   const [tip, setTip] = useState<{ x: number; y: number; label: string; entry?: Entry; status?: string }>()
@@ -134,6 +152,10 @@ export function ConversationRail(props: Props) {
   const projectOrder = useRef<string[]>([])
   const [activePath, setActivePath] = useState('')
   const actionId = useRef(0)
+  useLayoutEffect(() => {
+    if (focusToggle.current) toggleEl.current?.focus({ preventScroll: true })
+    focusToggle.current = false
+  }, [showChats])
   useEffect(() => {
     let disposed = false
     if (showChats)
@@ -202,21 +224,25 @@ export function ConversationRail(props: Props) {
     if (!menu || !element) return
     const place = () => {
       const rect = menu.anchor.getBoundingClientRect()
-      const x = menu.kind === 'context' ? menu.x : rect.right + 9
+      const x = menu.kind === 'context' ? menu.x : menu.kind === 'surface' ? rect.left : rect.right + 9
       const y =
-        menu.kind === 'context' ? menu.y : menu.kind === 'account' ? rect.bottom - element.offsetHeight : rect.top
+        menu.kind === 'context' ? menu.y : menu.kind === 'surface' ? rect.bottom + 5 :
+          menu.kind === 'account' ? rect.bottom - element.offsetHeight : rect.top
       element.style.left = Math.max(6, Math.min(x, innerWidth - element.offsetWidth - 6)) + 'px'
       element.style.top = Math.max(6, Math.min(y, innerHeight - element.offsetHeight - 6)) + 'px'
     }
     place()
-    if (menu.focus) element.querySelector('button')?.focus({ preventScroll: true })
+    if (menu.focus) {
+      const initial = element.querySelector<HTMLButtonElement>('button[aria-checked="true"]') ?? element.querySelector('button')
+      initial?.focus({ preventScroll: true })
+    }
     const outside = (e: PointerEvent) => {
       if (!element.contains(e.target as Node) && !menu.anchor.contains(e.target as Node)) dismiss()
     }
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return
       const focusInMenu = element.contains(document.activeElement) || menu.anchor.contains(document.activeElement)
-      if (e.key === 'Escape' || (e.key === 'Tab' && menu.kind === 'context')) {
+      if (e.key === 'Escape' || (e.key === 'Tab' && (menu.kind === 'context' || menu.kind === 'surface'))) {
         if (e.key === 'Escape') e.preventDefault()
         dismiss(focusInMenu)
         return
@@ -281,7 +307,7 @@ export function ConversationRail(props: Props) {
     }
   }
   function openOnHover(kind: 'tools' | 'account', anchor: HTMLElement) {
-    if (dragging.current || menu?.kind === 'context') return
+    if (dragging.current || menu?.kind === 'context' || menu?.kind === 'surface') return
     clearTimeout(hoverClose.current)
     if (menu?.anchor === anchor) return
     clearTip()
@@ -299,7 +325,7 @@ export function ConversationRail(props: Props) {
       }
     }, 190)
   }
-  function popup(kind: 'tools' | 'account', anchor: HTMLElement, focus: boolean) {
+  function popup(kind: 'tools' | 'account' | 'surface', anchor: HTMLElement, focus: boolean) {
     clearTip()
     clearTimeout(hoverClose.current)
     if (menu?.anchor === anchor && hoverOnly.current) {
@@ -323,6 +349,7 @@ export function ConversationRail(props: Props) {
     setActivePath(owner.path)
     try {
       await props.onOpen(owner, target, row, create, discussion)
+      if (row && organization.flags({project:owner,row}).unread) organization.update({project:owner,row}, {unread:false})
       if (ticket === actionId.current) {
         setArchive(false)
         setFolded((old) => {
@@ -384,7 +411,59 @@ export function ConversationRail(props: Props) {
     setEditing(undefined)
     bump((n) => n + 1)
   }
+  async function threadAction(entry: Entry, action: ThreadAction, value?: string) {
+    const {project: owner, row} = entry
+    const flags = organization.flags(entry)
+    switch (action) {
+      case 'rename': setName(row.title); setEditing(entry); return
+      case 'pin': case 'archive': return change(entry, action)
+      case 'unread': return organization.update(entry, {unread:!flags.unread})
+      case 'section': return organization.update(entry, {section:value ?? ''})
+      case 'newSection': {
+        const section = await prompt({title:'新建分区', inputLabel:'分区名称', confirmLabel:'移入分区'})
+        if (section) organization.update(entry, {section})
+        return
+      }
+      case 'project': return open(owner, row.surface, row)
+      case 'copyProject': case 'moveProject': {
+        const dest = byPath.get(value ?? '')
+        if (!dest || dest.path === owner.path) return
+        if (action === 'moveProject' && groups[owner.path]?.runs.some(run => run.conversationId === row.id)) throw new Error('请先结束当前任务，再移动对话')
+        const copied = await copyThreadTo(entry, dest)
+        props.onChange(dest, copied)
+        bump(n => n+1)
+        if (action === 'moveProject') {
+          organization.update({project:dest,row:copied}, flags)
+          if (!row.archived) await change(entry, 'archive')
+        }
+        return open(dest, copied.surface, copied)
+      }
+      case 'fork': case 'namedFork': {
+        const title = action === 'namedFork' ? await prompt({title:'创建聊天分支',inputLabel:'分支名称',value: row.title+'（分支）',confirmLabel:'创建'}) : undefined
+        if (title === null) return
+        const branch = await forkThread(entry, title)
+        props.onChange(owner, branch)
+        bump(n => n+1)
+        return open(owner, branch.surface, branch)
+      }
+      case 'share': {
+        const snapshot = await threadSnapshot(entry)
+        return window.modmind.conversations.saveShare(snapshot.doc.title, snapshot.markdown)
+      }
+      case 'copyTitle': return navigator.clipboard.writeText(row.title)
+      case 'copyId': return navigator.clipboard.writeText(row.id)
+      case 'copyText': return navigator.clipboard.writeText((await threadSnapshot(entry)).markdown)
+      case 'window': return window.modmind.app.openDetachedWindow(detachedChatTarget(owner.path,row.id,row.surface),row.title)
+      case 'delete':
+        if (await props.onDelete(owner,row)) {
+          organization.update(entry,{section:'',unread:false})
+          props.onChange(owner,{...row,archived:true})
+          bump(n => n+1)
+        }
+    }
+  }
   function rowActions(e: Entry): Action[] {
+    if (liteEdition) return [{label:e.row.title, thread:e, run:() => open(e.project,e.row.surface,e.row)}]
     if (e.row.archived)
       return [
         { label: '恢复到对话列表', run: () => change(e, 'archive') },
@@ -547,6 +626,7 @@ export function ConversationRail(props: Props) {
         group = groups[path],
         key = scopeKey(path),
         expanded = Boolean(query) || !folded.has(key)
+      const sectionOf = (row: ConversationSummary) => liteEdition ? organization.flags({project:p,row}).section ?? '' : ''
       const rows = (group?.rows ?? [])
         .filter(
           (r) =>
@@ -554,8 +634,13 @@ export function ConversationRail(props: Props) {
             Boolean(r.archived) === archive &&
             (!query || r.title.toLocaleLowerCase().includes(query) || p.name.toLocaleLowerCase().includes(query)),
         )
-        .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt.localeCompare(a.updatedAt))
+        .sort((a, b) => sectionOf(a).localeCompare(sectionOf(b)) || Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt.localeCompare(a.updatedAt))
       if ((query || archive) && group && !group.error && !rows.length) return null
+      const limitRows = liteEdition && !query && !archive && rows.length > 5
+      const showMore = showAll.has(key)
+      const visibleRows = limitRows && !showMore
+        ? rows.filter((row, index) => index < 5 || (path === project?.path && row.id === props.selected))
+        : rows
       const pActions = projectActions(p)
       return (
         <section key={path} className="project-group" data-project-path={path}>
@@ -574,7 +659,7 @@ export function ConversationRail(props: Props) {
                 })
               }
             >
-              {expanded ? <ChevronDown /> : <ChevronRight />}
+              {!liteEdition && (expanded ? <ChevronDown /> : <ChevronRight />)}
               {expanded ? <FolderOpen /> : <Folder />}
               <span className="truncate">{p.name}</span>
             </button>
@@ -586,13 +671,14 @@ export function ConversationRail(props: Props) {
           </div>
           {expanded && (
             <div>
-              {rows.map((row) => {
+              {visibleRows.map((row, index) => {
                 const entry = { project: p, row },
                   mark = taskMark(group?.runs.find((r) => r.conversationId === row.id)),
                   actions = rowActions(entry)
                 return (
+                  <Fragment key={row.id}>
+                  {sectionOf(row) && (index === 0 || sectionOf(row) !== sectionOf(visibleRows[index-1])) && <div className="thread-section-title">{sectionOf(row)}</div>}
                   <div
-                    key={row.id}
                     className="session-line rail-thread"
                     {...contextEvents(actions)}
                     onPointerEnter={(e) => {
@@ -611,6 +697,7 @@ export function ConversationRail(props: Props) {
                       type="button"
                       className="thread-row"
                       data-thread={row.id}
+                      data-unread={liteEdition && organization.flags(entry).unread || undefined}
                       aria-current={path === project?.path && props.selected === row.id ? 'true' : undefined}
                       onClick={(e) =>
                         row.archived ? context(e.currentTarget, actions) : act(() => open(p, surface, row))
@@ -618,6 +705,7 @@ export function ConversationRail(props: Props) {
                     >
                       <span className="truncate">{row.title}</span>
                       <span className="row-marks">
+                        {liteEdition && organization.flags(entry).unread && <i className="thread-unread-dot" aria-label="未读" />}
                         {row.pinned && <Pin />}
                         {mark && (
                           <span className={mark.css} title={mark.label} aria-label={mark.label}>
@@ -652,9 +740,17 @@ export function ConversationRail(props: Props) {
                         <Ellipsis />
                       </button>
                     </span>
-                  </div>
+                  </div></Fragment>
                 )
               })}
+              {limitRows && (showMore || visibleRows.length < rows.length) && (
+                <button className="more-threads" aria-expanded={showMore} onClick={() => setShowAll(old => {
+                  const next = new Set(old)
+                  if (next.has(key)) next.delete(key)
+                  else next.add(key)
+                  return next
+                })}>{showMore ? '收起列表' : '展开显示'}</button>
+              )}
               {group?.error ? (
                 <div className="thread-empty" role="alert">
                   {group.error} <button onClick={refresh}>重试</button>
@@ -668,14 +764,28 @@ export function ConversationRail(props: Props) {
       )
     })
     .filter(Boolean)
+  const archiveButton = (
+    <button className="archive-switch" aria-pressed={archive} onClick={swapArchive}>
+      {liteEdition && <Archive />}
+      {archive ? '返回当前对话列表' : '已归档'}
+    </button>
+  )
+  const toggleLabel = showChats ? '收起工作台侧栏' : '展开工作台侧栏'
+  const toggleButton = props.onToggleChats && (
+    <button ref={toggleEl} type="button" className="icon-button sidebar-toggle" aria-label={toggleLabel}
+      title={toggleLabel} aria-controls={showChats ? 'workbench-panel' : undefined} aria-expanded={showChats}
+      onClick={() => { focusToggle.current = true; props.onToggleChats?.() }}>
+      <PanelLeft />
+    </button>
+  )
   return (
-    <div className="mm-navigation">
+    <div className={liteEdition ? 'mm-navigation lite-chat-navigation' : 'mm-navigation'}>
       <aside className="tool-rail conversation-rail" aria-label="主侧栏">
         <nav className="tool-rail-nav" aria-label="常驻入口">
           {railButton(
             'home',
             '主页',
-            <FolderOpen />,
+            liteEdition ? <House /> : <FolderOpen />,
             [
               { label: '打开主页', run: () => props.onNavigate('home') },
               { label: '新建项目', run: props.onCreateProject },
@@ -720,8 +830,14 @@ export function ConversationRail(props: Props) {
             const Icon = builtinIcons[t.id] ?? t.icon
             return railButton(t.id, t.label, <Icon />, toolActions(t), () => props.onTool(t))
           })}
+          {!showChats && props.installed.filter(item => !item.page || !pinIds.includes(item.page.id) || !directory.some(t => t.id === item.page!.id)).map(item => {
+            const Icon = item.icon
+            const open = () => props.onInstalled(item)
+            return railButton(item.page?.id ?? item.key, item.label, <Icon />, [{ label: '打开' + item.label, run: open }], open)
+          })}
         </nav>
         <div className="rail-footer">
+          {!showChats && toggleButton}
           {railButton(
             'account',
             '账户',
@@ -738,7 +854,18 @@ export function ConversationRail(props: Props) {
       {showChats && (
         <aside className="workbench-panel" id="workbench-panel" aria-label="工作台侧栏">
           <header className="panel-head">
-            <h1>对话</h1>
+            {liteEdition ? (
+              <button type="button" className="surface-picker-trigger" aria-haspopup="menu"
+                aria-expanded={menu?.kind === 'surface'} aria-controls={menu?.kind === 'surface' ? 'mm-surface-menu' : undefined}
+                onClick={e => popup('surface', e.currentTarget, true)}
+                onKeyDown={e => {
+                  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+                  e.preventDefault()
+                  if (menu?.kind !== 'surface') popup('surface', e.currentTarget, true)
+                }}>
+                {surfaceName(surface)} <ChevronDown />
+              </button>
+            ) : <h1>对话</h1>}
             <button
               className="icon-button"
               aria-label="搜索对话"
@@ -751,15 +878,19 @@ export function ConversationRail(props: Props) {
             >
               <Search />
             </button>
-            <button
+            {!liteEdition && <button
               className="icon-button"
               aria-label={'新建' + surfaceName(surface) + '对话'}
               onClick={() => act(() => create(surface))}
             >
               <SquarePen />
-            </button>
+            </button>}
           </header>
-          <div className="panel-tabs" role="tablist" aria-label="工作台视图">
+          {liteEdition ? (
+            <button type="button" className="new-chat" onClick={() => act(() => create(surface))}>
+              <SquarePen /> 新聊天
+            </button>
+          ) : <div className="panel-tabs" role="tablist" aria-label="工作台视图">
             {(['workspace', 'inspiration'] as const).map((tab) => (
               <button
                 key={tab}
@@ -792,7 +923,7 @@ export function ConversationRail(props: Props) {
                 {surfaceName(tab)}
               </button>
             ))}
-          </div>
+          </div>}
           {searchOpen && (
             <div className="thread-search">
               <input
@@ -805,11 +936,13 @@ export function ConversationRail(props: Props) {
               />
             </div>
           )}
+          {liteEdition && !archive && !searchOpen && <InstalledFeatureList items={props.installed} view={props.view} onOpen={props.onInstalled} />}
+          {liteEdition && <h2 className="projects-caption" id="mm-projects-caption">{archive ? '已归档对话' : '项目'}</h2>}
           <div
             className="thread-scroll"
             id="mm-thread-list"
-            role="tabpanel"
-            aria-labelledby={'mm-tab-' + surface}
+            role={liteEdition ? 'region' : 'tabpanel'}
+            aria-labelledby={liteEdition ? 'mm-projects-caption' : 'mm-tab-' + surface}
             aria-busy={Boolean(activePath)}
             {...contextEvents(chatActions)}
             onScroll={clearTip}
@@ -822,9 +955,7 @@ export function ConversationRail(props: Props) {
               </div>
             )}
           </div>
-          <button className="archive-switch" aria-pressed={archive} onClick={swapArchive}>
-            {archive ? '返回当前对话列表' : '已归档'}
-          </button>
+          {liteEdition ? <footer className="panel-footer">{archiveButton}{toggleButton}</footer> : archiveButton}
         </aside>
       )}
       {menu && (
@@ -832,14 +963,16 @@ export function ConversationRail(props: Props) {
           ref={menuEl}
           onPointerEnter={() => clearTimeout(hoverClose.current)}
           onPointerLeave={(e) => {
-            if (menu.kind !== 'context') leavePopup(e.relatedTarget)
+            if (menu.kind === 'tools' || menu.kind === 'account') leavePopup(e.relatedTarget)
           }}
-          className={menu.kind === 'context' ? 'context-list' : 'popover'}
-          role={menu.kind === 'context' ? 'menu' : 'dialog'}
-          aria-label={menu.kind === 'tools' ? '更多工具' : menu.kind === 'account' ? '账户菜单' : '侧栏操作'}
+          className={menu.kind === 'surface' ? 'popover surface-menu' : menu.kind === 'context' ? (thread ? 'context-list thread-context-shell' : 'context-list') : 'popover'}
+          id={menu.kind === 'surface' ? 'mm-surface-menu' : undefined}
+          role={menu.kind === 'context' || menu.kind === 'surface' ? 'menu' : 'dialog'}
+          aria-label={menu.kind === 'surface' ? '切换对话模式' : menu.kind === 'tools' ? '更多工具' : menu.kind === 'account' ? '账户菜单' : '侧栏操作'}
         >
           {menu.kind === 'context' ? (
-            menu.actions?.map((a) => (
+            thread ? <ThreadContextMenu entry={thread} projects={[...byPath.values()]} unread={!!organization.flags(thread).unread} section={organization.flags(thread).section}
+              sections={organization.sections} run={(action,value) => act(() => threadAction(thread,action,value))} /> : menu.actions?.map((a) => (
               <button
                 key={a.label}
                 type="button"
@@ -848,6 +981,14 @@ export function ConversationRail(props: Props) {
                 onClick={() => act(a.run)}
               >
                 {a.label}
+              </button>
+            ))
+          ) : menu.kind === 'surface' ? (
+            (['workspace', 'inspiration'] as const).map(tab => (
+              <button key={tab} type="button" role="menuitemradio" aria-checked={tab === surface}
+                onClick={() => { dismiss(true); setSearch(''); if (tab !== surface) props.onTab(tab) }}>
+                <span>{surfaceName(tab)}<small>{tab === 'workspace' ? '开发、调试和构建项目' : '讨论想法和探索玩法'}</small></span>
+                {tab === surface && <Check />}
               </button>
             ))
           ) : menu.kind === 'tools' ? (
@@ -917,6 +1058,7 @@ export function ConversationRail(props: Props) {
             {tip.label}
           </div>
         ))}
+      {threadPrompt}
       {editing && (
         <dialog ref={dialog} className="modal" onCancel={() => setEditing(undefined)}>
           <form

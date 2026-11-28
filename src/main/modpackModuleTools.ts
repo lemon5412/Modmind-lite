@@ -26,7 +26,7 @@ export async function resolveAgentModpackModule(pack: ProjectInfo, namespace: un
   return project
 }
 
-export async function inspectModpackModules(pack: ProjectInfo, input: Record<string, unknown>): Promise<unknown> {
+export async function inspectModpackModules(pack: ProjectInfo, input: Record<string, unknown>, subagents = true): Promise<unknown> {
   if (pack.kind !== 'modpack') throw new Error('当前项目不是整合包')
   if (input.operation === 'list') {
     const manifest = await readModpackManifest(pack)
@@ -39,7 +39,7 @@ export async function inspectModpackModules(pack: ProjectInfo, input: Record<str
         modules.push({ ...module, editable: false, error: error instanceof Error ? error.message : String(error) })
       }
     }
-    return { modules, instruction: 'Use modmind_modpack_delegate_module with a registered namespace and a concrete request for source changes. The module workbench owns implementation; the pack workbench owns integration and pack-level runtime verification.' }
+    return { modules, instruction: subagents ? 'Use modmind_modpack_delegate_module with a registered namespace and a concrete request for source changes. The module workbench owns implementation; the pack workbench owns integration and pack-level runtime verification.' : 'Subagents are disabled for this turn. Inspect the registered source with the module read tools. Edit accessible source in the current project and verify the pack build in this session.' }
   }
   const project = await resolveAgentModpackModule(pack, input.namespace)
   switch (input.operation) {

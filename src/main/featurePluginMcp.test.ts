@@ -5,6 +5,8 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import path from 'node:path'
 import os from 'node:os'
 import sharp from 'sharp'
+import { SpecialistImages, imageSpecialistTool } from './specialistImages'
+import { specialistFile } from './workbenchSpecialists'
 import { FeaturePluginService, prepareFeaturePlugin } from './featurePluginService'
 import { ModMindBridge, runExternalAgent, type ExternalAgentBridgeHandlers } from './externalAgents'
 import { LiveConfiguration } from './liveConfiguration'
@@ -45,8 +47,8 @@ it('calls the installed plugin through real workbench MCP, preserving discovery,
     reviewAction: async () => ({ approved: allowed, complete: true, risk: 'low', dangerousOperations: [], feedback: 'fixture permission decision' })
   } as unknown as ExternalAgentBridgeHandlers
   const bridges: ModMindBridge[] = [], children: ChildProcessWithoutNullStreams[] = []
-  const connect = async (readOnly = false) => {
-    const bridge = new ModMindBridge(project, handlers, 'test', undefined, readOnly, readOnly ? 'read-only' : 'write')
+  const connect = async (readOnly = false, activeHandlers = handlers) => {
+    const bridge = new ModMindBridge(project, activeHandlers, 'test', undefined, readOnly, readOnly ? 'read-only' : 'write')
     bridges.push(bridge)
     const { mcpConfigPath, contextPath } = await bridge.start();
     if (!service.enabled('image-studio')) { expect(await fs.readFile(contextPath, 'utf8')).not.toContain('modmind_image_generate'); expect(await fs.readFile(contextPath, 'utf8')).toContain('插件未启用') } await bridge.writeMcpConfig(mcpConfigPath)
@@ -65,7 +67,7 @@ it('calls the installed plugin through real workbench MCP, preserving discovery,
     await service.initialize()
     const rpc = await connect()
     expect((await rpc('tools/list')).result.tools.some((tool: { name: string }) => tool.name === 'modmind_image_generate')).toBe(false)
-    await service.install(await prepareFeaturePlugin(path.resolve('feature-plugin-dist/image-studio.mmfeature')))
+    await service.install(await prepareFeaturePlugin(path.resolve(process.env.MODMIND_TEST_IMAGE_PLUGIN ?? 'feature-plugin-dist/image-studio.mmfeature')))
     expect((await rpc('tools/list')).result.tools.some((tool: { name: string }) => tool.name === 'modmind_image_generate')).toBe(true)
     expect(service.tools().find(tool => tool.name === 'modmind_image_generate')?.inputSchema.properties).toHaveProperty('referenceImages')
     const call = (name: string, args: object) => rpc('tools/call', { name, arguments: args })
@@ -91,6 +93,40 @@ it('calls the installed plugin through real workbench MCP, preserving discovery,
     expect(await backend().history()).toHaveLength(1)
     const readOnly = await connect(true)
     expect((await readOnly('tools/call', { name: 'modmind_image_generate', arguments: { prompt: 'read-only' } })).result.isError).toBe(true)
+    allowed = true
+    const out = 'src/main/resources/assets/example/textures/item/club.png'
+    const order = { key: 'club', request: 'texture', acceptance: '8 pixels', skill: 'modmind-image-assets', inputs: [], outputs: [out] }
+    const signal = new AbortController().signal
+    const resume = () => new SpecialistImages(root, 'a'.repeat(64), [out], signal)
+    let images = resume()
+    const specialist = await connect(false, { ...handlers, workspaceContext: 'isolated texture task',
+      featureTools: async surface => service.tools(surface).map(imageSpecialistTool),
+      featureInvoke: (id, action, args, context) => images.call(action, args, input => service.invoke(id, action, input, context)),
+      specialistFile: input => specialistFile(order, root, input, signal, undefined, undefined, images) })
+    const run = async (name: string, args: object) => {
+      const reply = (await specialist('tools/call', { name, arguments: args })).result
+      expect(reply.isError, JSON.stringify(reply.content[0]).slice(0, 280)).toBeUndefined()
+      return JSON.parse(reply.content[0].text)
+    }
+    const descriptors = (await specialist('tools/list')).result.tools
+    expect(descriptors.find((tool: { name: string }) => tool.name === 'modmind_image_generate').inputSchema.properties).toHaveProperty('outputPath')
+    const generate = (prompt: string) => run('modmind_image_generate', { prompt, outputPath: out, style: 'free' })
+    const [first, duplicate] = await Promise.all([generate('club texture'), generate('club texture')])
+    expect(duplicate.files).toEqual(first.files)
+    images = resume()
+    expect((await generate('recover lost response')).files).toEqual(first.files)
+    expect(requests).toHaveLength(2)
+    const paths = await run('modmind_specialist_file', { operation: 'list-images' })
+    expect(paths.files).toContain(first.files[0])
+    const pixels = await run('modmind_image_perfect_pixel', { dataUrl: first.files[0], perfectPixel: { gridSize: [8, 8] } })
+    const save = { operation: 'save-image', path: out, sourcePath: pixels.path }
+    expect((await run('modmind_specialist_file', save)).saved).toBe(true)
+    await run('modmind_specialist_file', save)
+    const saved = await sharp(path.join(root, out)).metadata()
+    expect([saved.width, saved.height]).toEqual([8, 8])
+    expect(requests).toHaveLength(2)
+    const outside = await specialist('tools/call', { name: 'modmind_specialist_file', arguments: { ...save, path: 'elsewhere.png' } })
+    expect(outside.result.isError).toBe(true)
     await service.setEnabled('image-studio', false)
     expect((await rpc('tools/list')).result.tools.some((tool: { name: string }) => tool.name === 'modmind_image_generate')).toBe(false)
     expect((await call('modmind_image_studio_info', {})).result.isError).toBe(true)

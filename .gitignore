@@ -1,6 +1,8 @@
 # Local build output, user state and credentials
 node_modules/
 out/
+out-lite/
+baseline-out/
 dist/
 release/
 release-*/

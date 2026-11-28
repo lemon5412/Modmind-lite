@@ -60,21 +60,31 @@
 .composer-ai-pill:focus, .composer-ai-panel button:focus, .composer-ai-panel input:focus { outline: none; box-shadow: none; }
 .inspiration-ai-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .inspiration-ai-actions .composer-ai-pill { min-width: 0; max-width: min(220px, 45vw); }
-.inspiration-ai-actions > .agent-context-control { order: -1; }
-.inspiration-ai-actions > .composer-ai-pill { order: 0; }
-.inspiration-ai-actions > .agent-send-button { order: 1; }
-.agent-composer-actions > .agent-context-control { order: -1; }
-.agent-composer-actions > .composer-ai-pill { order: 0; }
-.context-usage-trigger { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: 0 0 28px; padding: 0; border: 0; border-radius: 50%; color: var(--theme-muted); background: transparent; cursor: pointer; }
-.context-usage-ring { width: 22px; height: 22px; flex: 0 0 22px; box-sizing: border-box; border-radius: 50%; background: conic-gradient(currentColor var(--context-progress), var(--agent-fill-3) 0); position: relative; }
-.context-usage-ring::after { content: ''; position: absolute; inset: 4px; border-radius: 50%; background: var(--agent-surface, var(--theme-surface)); }
-.context-usage-trigger:hover { color: var(--theme-text); background: var(--theme-raised); }
+.send-context { width: 42px; height: 42px; flex: 0 0 42px; justify-content: center; }
+.send-context > .agent-send-button { position: relative; z-index: 1; }
+.send-context .context-usage-trigger { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--theme-accent); cursor: pointer; }
+.context-usage-ring { position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(currentColor var(--context-progress), var(--theme-line) 0); mask: radial-gradient(closest-side, transparent calc(100% - 3px), #000 calc(100% - 2px)); }
 .context-usage-trigger.warning { color: var(--theme-warning); }
 .context-usage-trigger.critical { color: var(--theme-danger); }
-.context-usage-trigger:focus { outline: none; box-shadow: none; }
+.send-context .context-usage-trigger:focus-visible, .composer-permission-trigger:focus-visible { outline: 2px solid var(--theme-accent); outline-offset: 2px; }
+.send-context .context-usage-details { bottom: calc(100% + 6px); }
+.composer-permission { position: relative; }
+.composer-permission-trigger, .composer-permission-readonly { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: var(--theme-muted); font: inherit; font-size: 12px; white-space: nowrap; }
+.composer-permission-trigger { cursor: pointer; }
+.composer-permission-trigger:hover, .composer-permission-trigger[aria-expanded=true] { background: var(--theme-selected); color: var(--theme-text); }
+.composer-permission-menu { position: absolute; z-index: 15; right: 0; bottom: calc(100% + 8px); width: 244px; padding: 5px; border: 1px solid var(--theme-line); border-radius: 12px; color: var(--theme-text); background: var(--theme-surface); box-shadow: 0 8px 24px color-mix(in srgb, var(--theme-shadow) 16%, transparent); }
+.composer-permission-menu small { display: block; color: var(--theme-muted); font-size: 11px; }
+.composer-permission-menu > small { padding: 5px 8px; }
+.composer-permission-menu button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 7px 8px; border: 0; border-radius: 7px; text-align: left; background: transparent; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+.composer-permission-menu button span { flex: 1; }
+.composer-permission-menu button:hover, .composer-permission-menu button:focus-visible { background: var(--theme-selected); }
+.composer-permission-menu button[aria-pressed=true] { color: var(--theme-accent); }
 .inspiration-composer-actions { flex-wrap: wrap; }
 .inspiration-minimal .inspiration-composer-actions > .ai-attachments { order: 0; }
 .inspiration-minimal .inspiration-composer-actions > .inspiration-ai-actions { order: 1; }
 .inspiration-ai-actions .composer-ai-pill { max-width: min(180px, 41vw); }
 .context-usage-details { gap: 8px; }
+.context-usage-footer { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.context-usage-footer small:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.context-usage-footer small:last-child { flex-shrink: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .context-usage-details span { font-size: 12px; color: var(--theme-text); }

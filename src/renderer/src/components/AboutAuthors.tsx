@@ -10,7 +10,6 @@ import callAvatar from '../assets/authors/c-all.webp'
 import monianAnxiaAvatar from '../assets/authors/monian-anxia.webp'
 import modmindWordmark from '../assets/logo-wordmark.svg'
 import modmindWordmarkDark from '../assets/logo-wordmark-dark.svg'
-import users from '../assets/about-users-1.4.27.json'
 import './about-authors.css'
 
 const groups = [
@@ -36,12 +35,6 @@ const groups = [
   }
 ]
 
-const userGroups = [
-  { names: users.returning, size: 'returning' },
-  { names: users.new, size: 'new' },
-  { names: users.unpaid, size: 'unpaid' }
-]
-
 export default function AboutAuthors(): React.JSX.Element {
   return <div className="about-authors">
     {groups.map(group => <div className="about-authors-group" key={group.title}>
@@ -57,13 +50,6 @@ export default function AboutAuthors(): React.JSX.Element {
       </div>
     </div>)}
     <div className="about-users">
-      <h3>以及：</h3>
-      {userGroups.map(group => <div className={`about-users-group ${group.size}`} key={group.size}>
-        <div className="about-users-names">
-          {group.names.map((name, index) => <span key={index}>{name}</span>)}
-        </div>
-      </div>)}
-      <p className="about-users-note">（仅含 1.4.27 发布前用户；后续注册用户将在新版本加入）</p>
       <div className="about-authors-logo">
         <img className="about-authors-logo-light" src={modmindWordmark} alt="ModMind" />
         <img className="about-authors-logo-dark" src={modmindWordmarkDark} alt="ModMind" />

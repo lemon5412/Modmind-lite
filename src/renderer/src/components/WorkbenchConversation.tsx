@@ -1,8 +1,13 @@
 import { ReplyImagesProvider } from './ReplyImages'
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowDown } from 'lucide-react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import { shiftedHistoryIndex } from '../historyWindow'
+import { liteEdition } from '../../../shared/edition'
+import { presentChat, type ChatDescription, type TurnMark } from '../chatPresentation'
+import { ChatProcess } from './ChatProcess'
+import ChatOutline from './ChatOutline'
+import './chat-presentation.css'
 
 export interface ConversationScrollHistory {
   hasOlder: boolean
@@ -15,6 +20,8 @@ export interface ConversationScrollHistory {
   onNewer: () => void
   onLatest: () => void
   onRetry: () => void
+  getOffset?: (id: string) => number | undefined
+  onLocate?: (offset: number) => void
 }
 
 const FooterContext = createContext<ReactNode>(null)
@@ -25,7 +32,10 @@ function ConversationFooter(): React.JSX.Element {
 
 const components = { Footer: ConversationFooter }
 
-export default function WorkbenchConversation<T extends { id: string }>({ rows, renderRow, isUserRow, footer, projectPath, surface = 'workbench', history }: {
+export default function WorkbenchConversation<T extends { id: string }>({ rows: source, describe, conversationId, onOpenFile, renderRow, isUserRow, footer, projectPath, surface = 'workbench', history }: {
+  describe?: (row: T) => ChatDescription
+  conversationId?: string
+  onOpenFile?: (path: string) => void
   projectPath?: string
   rows: T[]
   renderRow: (row: T) => ReactNode
@@ -39,8 +49,12 @@ export default function WorkbenchConversation<T extends { id: string }>({ rows, 
   const [atBottom, setAtBottom] = useState(true)
   const followRef = useRef(true)
   const virtuosoRef = useRef<VirtuosoHandle>(null)
+  const { lines: rows, turns } = useMemo(() => presentChat(source, liteEdition ? describe : undefined), [source, describe])
+  const [visibleIndex, setVisibleIndex] = useState(0)
+  const pendingJump = useRef<string>()
+  const [jumpError, setJumpError] = useState('')
   let latestUserIndex = rows.length - 1
-  while (latestUserIndex >= 0 && !isUserRow(rows[latestUserIndex])) latestUserIndex -= 1
+  while (latestUserIndex >= 0 && !isUserRow(rows[latestUserIndex].row)) latestUserIndex -= 1
   const latestUserId = rows[latestUserIndex]?.id
   const latestUserRef = useRef(latestUserId)
   const frame = useRef<number>()
@@ -126,9 +140,6 @@ export default function WorkbenchConversation<T extends { id: string }>({ rows, 
     if (!scroller) return
     let touchY = 0
     let previousTop = scroller.scrollTop
-    const updateTopFade = (): void => {
-      scroller.toggleAttribute('data-top-fade', surface === 'workbench' && scroller.scrollTop > 1)
-    }
     const pause = (): void => { updateFollowing(false) }
     const onWheel = (event: WheelEvent): void => { if (event.deltaY < 0) pause(); loadIntent.current = event.deltaY < 0 ? 'older' : 'newer'; maybeLoad() }
     const onTouchStart = (event: TouchEvent): void => { touchY = event.touches[0]?.clientY ?? 0 }
@@ -151,7 +162,6 @@ export default function WorkbenchConversation<T extends { id: string }>({ rows, 
     const onScroll = (): void => {
       if (loadIntent.current && scroller.scrollTop !== previousTop) loadIntent.current = scroller.scrollTop < previousTop ? 'older' : 'newer'
       previousTop = scroller.scrollTop
-      updateTopFade()
       if (anchorPending.current && readingAnchor.current) captureAnchor()
       if (!historyRef.current?.browsing && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 4) updateFollowing(true)
       maybeLoad()
@@ -166,7 +176,6 @@ export default function WorkbenchConversation<T extends { id: string }>({ rows, 
     scroller.addEventListener('keydown', onKeyDown)
     scroller.addEventListener('pointerdown', onPointerDown)
     scroller.addEventListener('scroll', onScroll, { passive: true })
-    updateTopFade()
     scrollToLatest()
     return () => {
       observer.disconnect()
@@ -181,7 +190,23 @@ export default function WorkbenchConversation<T extends { id: string }>({ rows, 
     }
   }, [scroller, surface, scrollToLatest, updateFollowing, maybeLoad, captureAnchor])
 
-  return <ReplyImagesProvider projectPath={projectPath}><div className="agent-conversation-region" data-history-window-start={history?.windowStart} data-history-row-count={history ? rows.length : undefined}>
+  function jumpTo(mark: TurnMark) {
+    setJumpError('')
+    anchorPending.current = false; readingAnchor.current = null; loadIntent.current = null
+    updateFollowing(false)
+    const target = turns.find(t => t.id === mark.id)
+    if (target) { pendingJump.current = undefined; virtuosoRef.current?.scrollToIndex({ index: target.index, align: 'start' }); return }
+    if (mark.offset !== undefined && history?.onLocate && !history.busy) { pendingJump.current = mark.id; history.onLocate(mark.offset) }
+    else setJumpError('这轮对话暂时无法定位')
+  }
+  useEffect(() => {
+    if (!pendingJump.current || history?.busy) return
+    const target = turns.find(t => t.id === pendingJump.current)
+    pendingJump.current = undefined
+    if (!target) { setJumpError('这轮对话已变更，无法定位'); return }
+    updateFollowing(false); virtuosoRef.current?.scrollToIndex({ index: target.index, align: 'start' })
+  }, [turns, history?.busy, updateFollowing])
+  return <ReplyImagesProvider projectPath={projectPath}><div className={'agent-conversation-region' + (liteEdition ? ' lite-transcript' : '')} data-history-window-start={history?.windowStart} data-history-row-count={history ? source.length : undefined}>
     <FooterContext.Provider value={footer}>
       <Virtuoso
         ref={virtuosoRef}
@@ -199,12 +224,20 @@ export default function WorkbenchConversation<T extends { id: string }>({ rows, 
         followOutput={() => followRef.current ? 'auto' : false}
         atBottomStateChange={setAtBottom}
         totalListHeightChanged={scrollToLatest}
-        rangeChanged={scrollToLatest}
+        rangeChanged={range => { if (liteEdition && describe) setVisibleIndex(range.startIndex - (history ? position.current.firstIndex : 0)); scrollToLatest() }}
+        itemsRendered={liteEdition && describe ? items => {
+          const top = scroller?.scrollTop ?? 0
+          const first = items.find(item => item.offset + item.size > top)
+          if (first) setVisibleIndex(first.index - (history ? position.current.firstIndex : 0))
+        } : undefined}
         increaseViewportBy={400}
-        itemContent={(_index, row) => <div data-history-row={row.id} data-latest-user={row.id === latestUserId || undefined} className="agent-conversation-row">{renderRow(row)}</div>}
+        itemContent={(_index, line) => <div data-history-row={line.id} data-latest-user={line.id === latestUserId || undefined} className="agent-conversation-row">{line.steps ? <ChatProcess line={line} renderRow={renderRow} onOpenFile={onOpenFile} /> : renderRow(line.row)}</div>}
         components={components}
       />
     </FooterContext.Provider>
+    {liteEdition && describe && conversationId && <ChatOutline key={conversationId} storageKey={'modmind-turn-marks:' + JSON.stringify([projectPath, surface, conversationId])}
+      turns={turns} active={turns.filter(turn => turn.index <= visibleIndex).at(-1)?.id ?? turns[0]?.id} jump={jumpTo} getOffset={history?.getOffset} />}
+    {jumpError && <button className="agent-history-scroll-state" onClick={() => setJumpError('')}>{jumpError} ×</button>}
     {history?.busy || history?.error ? <div className="agent-history-scroll-state" role={history.error ? 'alert' : 'status'}>{history.error ? <><span>{history.error}</span><button type="button" onClick={() => { requestedRange.current = ''; anchorPending.current = true; captureAnchor(); history.onRetry() }}>重试</button></> : '正在读取记录…'}</div> : null}
     {!following || !atBottom || history?.browsing ? <button type="button" className="agent-scroll-latest" title="一键到底" aria-label="一键到底" onClick={() => { anchorPending.current = false; readingAnchor.current = null; history?.onLatest(); updateFollowing(true); scrollToLatest() }}><ArrowDown size={17} /></button> : null}
   </div></ReplyImagesProvider>

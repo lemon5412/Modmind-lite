@@ -1,181 +1,41 @@
-<div align="center">
+# Minecraft 创作工作台 · 基于 ModMind 2.0 的社区极速版
 
-<img src="resources/readme-logo.png" alt="ModMind" width="820" />
+这个分支面向用 AI 开发 Minecraft 模组、服务端插件和整合包的创作者。你可以在灵感台讨论玩法，在工作台让 AI 修改项目文件、制作贴图，再构建出能放进游戏测试的 JAR。三个基础工作台沿用 ModMind 的界面，光影、图像等扩展按需安装。[上游项目](https://github.com/waterpail114514/modmind)
 
-### 从一个想法，到可以进入游戏的 Minecraft 项目
+## 极速版改了什么
 
-AI 辅助开发 · 模组与整合包 · 资源创作 · 游戏测试
-
-**[官网与客户端下载](https://ether-studio.top/)** · **[GitHub 2.0 预览版](https://github.com/waterpail114514/modmind/releases/tag/2.0.0-preview.1)** · **[更新日志](https://github.com/waterpail114514/modmind/releases)**
-
-[功能一览](#功能一览) · [开始使用](#开始使用) · [本地开发](#本地开发) · [文档与社区](#文档与社区)
-
-</div>
-
----
-
-ModMind 是面向 Minecraft 创作者的桌面工作台。你可以先在灵感台整理想法，再让 AI 协助编写代码、制作资源、处理依赖，并在项目中构建和测试。编辑器、对话、图片、模型、整合包和服务端工具都集中在同一个工作区。
-
-## 2.0.0-preview.1
-
-主线进入 2.0 预览系列：功能包、可扩展工作台和内置开发者工作台统一交付；基础模组、整合包和服务端插件工作台随客户端提供，其他能力按需安装。新增数据包编辑、后台游戏测试、图像无限画布，并改进长会话读取、诊断与构建恢复。
-
-本次提供 Windows x64 安装包。macOS 当前请使用 1.4 维护版；预览版不替代稳定维护版。
-
-## 版本与仓库
-
-| 版本线 | 仓库 | 下载 |
-| --- | --- | --- |
-| 桌面 2.0 预览版 | [modmind](https://github.com/waterpail114514/modmind) | [2.0.0-preview.1](https://github.com/waterpail114514/modmind/releases/tag/2.0.0-preview.1) |
-| 桌面 1.4 维护版 | [modmind-1.4](https://github.com/waterpail114514/modmind-1.4) | [最新维护版](https://github.com/waterpail114514/modmind-1.4/releases/latest) |
-| Android 独立版 | [modmind-mobile](https://github.com/waterpail114514/modmind-mobile) | [1.0.0-preview.1](https://github.com/waterpail114514/modmind-mobile/releases/tag/1.0.0-preview.1) |
-
-三个仓库保留各自开发历史。Android 独立版源码位于 `android-mobile/`，与桌面仓库中的 `android-twa/` 网页壳不同。
-
-## 开始使用
-
-**[访问官网 ether-studio.top](https://ether-studio.top/)** 即可下载客户端，查看使用流程，并使用账号管理、桌面授权、模型服务接入、额度与用量查询、兑换充值等功能。官网不只是下载页，更多功能可在登录后查看。
-
-也可以从 **[GitHub Releases](https://github.com/waterpail114514/modmind/releases/tag/2.0.0-preview.1)** 下载。具体版本与更新内容以发布页为准，仓库中的开发版本可能领先于正式版。
-
-| 你的设备 | 选择的安装包 |
+| 日常操作 | 极速版的做法 |
 | --- | --- |
-| Windows 10 及以上（x64） | `ModMind-Setup-<版本>.exe` |
-| Mac · Apple Silicon（M 系列） | [1.4 维护版](https://github.com/waterpail114514/modmind-1.4/releases/latest)的 `arm64` 包 |
-| Mac · Intel | [1.4 维护版](https://github.com/waterpail114514/modmind-1.4/releases/latest)的 `x64` 包 |
+| 接管已有工程 | 选择文件夹时识别源码和构建配置，确认接管时复用文件清单。轻量副本可跳过嵌套子项目的 `.modmind` 历史，确认页会列出跳过的目录。需要连同子项目历史一起复制时，可选择完整副本。 |
+| 在项目和对话间切换 | 左侧集中显示最近项目、对话和已安装功能。回到对话时会记住上次使用的工作台或灵感台，也可以从较长的对话中直接定位到某一轮。 |
+| 决定 AI 怎样工作 | 在聊天框的「制作功能」里单独选择图像生成、Blockbench 建模、游戏测试和子代理。子代理默认关闭，由同一个 AI 连续处理整轮任务。勾选后，AI 会优先把适合独立完成的工作交给专员，并通过同一张工单查询进度、收取交付结果。 |
+| 检查 AI 交付的内容 | 对话支持普通 Markdown 文件链接和图片预览。构建结束后可以直接定位生成的 JAR；涉及物品贴图时，还能查看从成品 JAR 读出的图片，核对真正打包进去的版本。 |
+| 保留长对话 | 将连续的流式文字合并存储，保留回放需要的事件编号、顺序和时间。一份含 5,500 条事件的实测日志从 **8.36 MiB** 缩到 **约 858 KiB**，缩小约 **90%**。这个数字衡量的是日志磁盘占用；模型的 token 用量取决于具体任务。 |
 
-macOS 最低版本按当前构建配置为 **macOS 13**。Linux 提供源码构建命令，是否有预构建下载请以对应 Release 的附件为准。
+## 第一次使用
 
-> 当前发布包未进行代码签名，macOS 也未进行 Apple 公证，首次安装或打开时可能出现系统安全提示。请从官网或本仓库发布页获取文件；Mac 安装遇到拦截时，可按系统“隐私与安全性”中的提示处理。
+1. Windows x64 发布包会放在本仓库的发布页。选择文件名以 `win-x64.zip` 结尾的应用压缩包。[查看 Releases](https://github.com/lemon5412/Modmind-lite/releases)
+2. **完整解压**，双击最外层的 **`ModMind 极速版.exe`**。`程序文件` 文件夹和 EXE 需要保存在同一目录。
+3. 在设置中接入 AI 服务。已有 ModMind 工程可从「打开已有项目」进入；已有 Fabric、Forge 等源码工程可选择「接管现有项目」；从零制作请选择「新建项目」。
+4. 打开工作台，把需求和验收方式一起告诉 AI。例如：「给这个 Fabric 模组加一把木槌，右键敲碎玻璃时不掉落物品。先构建 JAR，我自己进游戏测试。」构建完成后，点击回复中的产物链接即可找到文件。
 
-下载后，按官网流程连接账号，或在应用设置中配置所需的 AI 服务，然后创建或导入项目。官网模型服务按实际使用计费，开源软件许可证不包含模型服务额度。
+## 从源码打包
 
-## 功能一览
+在 Windows x64 上准备 Git 和 Node.js 22.12 或更新的受支持版本。在包含极速版源码的仓库根目录执行以下命令。
 
-| 工作区 | 可以做什么 |
-| --- | --- |
-| **灵感台** | 讨论玩法与实现方案，引用项目知识，按需联网检索、分析日志、检查 JAR，并查看来源与证据。 |
-| **AI 开发工作台** | 接入 Codex，结合文件与文档附件处理任务，管理对话、历史恢复与任务状态。 |
-| **项目与代码** | 创建或导入项目，编辑文件，处理依赖、Git、快照、版本迁移与构建问题。 |
-| **图像与模型** | 使用图片生成预设和节点工作流，编辑贴图，通过 MiniPaint 与 Blockbench 处理图片和模型资源。 |
-| **整合包与内容** | 导入 Modrinth / CurseForge 整合包，管理模组、配置、资源包、自制模块、FTB Quests 与 Patchouli 内容。 |
-| **测试与服务端** | 执行构建、客户端/服务端检查、GameTest 和玩家测试，查看运行日志与诊断结果。 |
-| **插件与外观** | 安装扩展面板和工具，使用主题配色、自定义颜色及图片/视频背景。 |
-
-### 项目类型
-
-- **Java 模组**：Fabric、Quilt、Forge、NeoForge。
-- **服务端插件**：Paper、Spigot、Folia、Velocity。
-- **Add-on 与网易项目**：国际基岩版、网易 PC 和网易手游。
-- **整合包与资源**：整合包、资源包、任务书、图片和模型相关工作流。
-
-不同平台与 Minecraft 版本的构建和测试能力有所区别，以项目界面中的可用功能为准。
-
-### 物品与装备编辑器
-
-在 Java 自制 Mod 的「创作 → 物品与装备」中，可以创建和修改普通物品、剑、镐、斧、锹、锄与护甲。编辑器管理物品注册、背包模型、中英文名称和导入的 PNG 贴图；武器与工具可设置等级、攻击属性，护甲可选择槽位与原版材质。它只回写自己创建的物品，不解析手写注册代码或修改第三方 JAR。
-
-生成器支持 Fabric 1.20.1/1.21.1、Quilt 1.20.1/1.21、Forge 1.20.1/1.21.1、NeoForge 1.21.1。其他版本会在页面内提示未验证。护甲穿戴外观沿用所选原版材质；配方、交互行为和自定义材质仍通过代码与资源工作流制作。
-
-### 从外部 coding agent 调用 ModMind
-
-外部 coding agent 可以从「设置 → 集成 → MCP 接入」复制本机 stdio 配置。ModMind 运行时，agent 可以列出、选择或新建项目，用 `modmind_guide` 查看使用示例，用 `modmind_skills` 读取适用的工作流程及参考文件。切项目和重启桌面沿用同一份配置。
-
-### 真实游戏交互测试
-
-Java 模组的真实界面测试实验性接入 [Minecraft Mod MCP](https://github.com/langyo/minecraft-mod-mcp)。支持的版本与加载器组合可以启动隔离客户端，获取原生截图和状态，并执行点击、输入、按键等玩家操作。
-
-该能力不是全版本通用；目录中有适配包不代表已经实测兼容，启动成功也不等于玩法验收通过。完整能力、实测范围和限制见 [接入与验证说明](docs/minecraft-mcp-integration.zh-CN.md)。
-
-## 本地开发
-
-使用 **Node.js 22.12 或更新的受支持版本**。首次克隆后执行：
-
-```sh
-git clone https://github.com/waterpail114514/modmind.git
-cd modmind
+```powershell
 npm ci
-npm run dev
+npm run dist:lite
 ```
 
-修改仓库内功能插件时，可用本地实时加载模式，无需上传或从功能商店重新下载：
+可分发的 ZIP 位于 `release-lite-windows/`。仅编译应用使用 `npm run build:lite`，检查 TypeScript 类型使用 `npm run typecheck`。
 
-```sh
-npm run dev:features -- --only=image-studio
-```
+## 开发计划
 
-保存插件源码后会自动构建并刷新对应界面与后端；版本号不变也会生效。逗号分隔可开发多个功能，例如 `--only=image-studio,resource-packs`；省略 `--only` 则构建全部可选功能。运行任务期间延后加载，构建失败保留上一版。使用独立开发配置，首次需要重新登录并打开测试项目；热更新会重建插件界面，未保存的页面状态可能重置。详见[本地功能开发流程](docs/extensions-development.zh-CN.md#仓库内功能的本地实时加载)。
+游戏测试后续计划支持本机已安装的 PCL 和 HMCL，让创作者选择与项目版本及加载器匹配的现有游戏实例，直接测试刚构建的模组。具体支持范围会随对应版本的发布说明更新。
 
-运行 `npm run features:build` 可将独立功能包和工作台包构建到 `feature-plugin-dist/`，供本地安装。需要单独构建某个包时，可用 `npm run features:build -- --only=image-studio`。
+## 致谢与许可
 
-### 检查与测试
+感谢 ModMind 原作者和贡献者提供工作台、项目工具和扩展系统。本仓库是基于 ModMind 2.0 开发的社区分支，由分支维护者独立发布。[ModMind 上游仓库](https://github.com/waterpail114514/modmind)
 
-`npm test` 包含独立 MCP 仓库的测试。首次运行前使用以下命令检出固定版本；已有检出目录会保留并校验：
-
-```sh
-npm run setup:tests
-```
-
-```sh
-npm run typecheck
-npm run sync:mcp
-npm test
-npm run build
-```
-
-`npm run sync:mcp` 从应用内 MCP 源码生成独立检出的服务实现；执行前请保存该文件已有修改并检查生成差异。`npm test` 会检查两份实现是否同步，并应用固定版本的换行分帧与图片回归补丁。`npm run verify:workspace` 校验工作区依赖和 MCP 固定提交。测试默认最多使用 4 个 worker。
-
-构建前会自动检查主题颜色与插件模板是否和源码一致。部分集成测试需要 Java 或额外运行环境，请同时查看测试输出中的跳过项。
-
-### 构建安装包
-
-| 平台 | 命令 | 构建条件 |
-| --- | --- | --- |
-| Windows 未签名 | `npm run dist:win:unsigned` | 在 Windows 上运行 |
-| Windows 签名 | `npm run dist:win` | 配置有效签名身份 |
-| macOS 未签名 | `npm run dist:mac:unsigned` | 在对应架构的 Mac 上运行 |
-| macOS 签名与公证 | `npm run dist:mac` | 对应架构的 Mac，以及 Apple 签名和公证凭据 |
-| Linux | `npm run dist:linux` | 输出 AppImage 和 ZIP |
-
-**没有 Mac 也可以构建。** 在 GitHub Actions 中运行 [Validate macOS](https://github.com/waterpail114514/modmind/actions/workflows/build-macos.yml)，云端会分别构建 arm64 和 x64，执行测试、打包应用启动检查和归档校验。通过后可从运行页面下载附件。
-
-<details>
-<summary><strong>维护者配置与更新分发</strong></summary>
-
-设备授权网站由 `MODMIND_SITE_URL` 或 `resources/service-config.json` 的 `siteUrl` 指定，必须是 HTTPS 源地址，不能包含路径、查询参数或凭据。桌面协议为 `mcdev://`。
-
-Windows 更新地址由 `MODMIND_UPDATE_URL` 或同一文件中的 `updateUrl` 指定，必须使用 HTTPS。**GitHub 发布附件与应用配置的更新源是两个位置**；使用对象存储时，还需单独同步更新文件。
-
-Windows 更新文件位于 `release/update`。稳定版使用 `latest.yml`，预发布版使用 `beta.yml`。上传顺序为安装包、blockmap、最后 YAML；不要用预发布元数据覆盖稳定版。保留旧安装包和 blockmap，以便跨版本差分更新。
-
-`npm run version:patch` 会同步更新 `package.json` 与 `package-lock.json`，不会自动创建 Git 标签。
-
-测试运行器按需下载 Java、Minecraft 资源和加载器。Java 模组构建使用项目固定的 Gradle Wrapper：Windows 为 `gradlew.bat`，macOS/Linux 为 `./gradlew`，Gradle 版本由项目配置决定。
-
-新项目使用 `modmind.project.json` 与 `.modmind`，同时兼容旧版 ModTool 的 `modtool.project.json` 与 `.modtool` 布局。
-
-</details>
-
-## 文档与社区
-
-| 入口 | 内容 |
-| --- | --- |
-| [ModMind 官网](https://ether-studio.top/) | 客户端下载、使用流程、账号与模型服务 |
-| [发布记录](https://github.com/waterpail114514/modmind/releases) | 安装包、更新日志与校验文件 |
-| [问题反馈](https://github.com/waterpail114514/modmind/issues) | 报告问题与提出建议 |
-| [项目位置、复制与备份](docs/project-library.zh-CN.md) | 找回搬走的项目、迁移目录，以及导出和恢复本地备份 |
-| [mmfeature 与 mmstudio 开发](docs/extensions-development.zh-CN.md) | 原生功能包、领域工作台、最小示例、MCP 与构建安装 |
-| [ModMind 开发者工作台](docs/developer-workbench.zh-CN.md) | 应用内独立开发工程、AI 创作、UI 预览、动作与 MCP 调试、扩展包导出 |
-| [光影工作台开发](docs/shader-studio-development.zh-CN.md) | 六个模块、源码导航、验证边界与 MCP 调用参考 |
-| [第三方插件开发指南](docs/plugin-development.zh-CN.md) | iframe 面板、plugin.json、工具与权限 |
-| [真实交互测试说明](docs/minecraft-mcp-integration.zh-CN.md) | 支持范围、测试方式与限制 |
-| [Fabric API 测试策略](docs/fabric-api-test-policy.zh-CN.md) | 测试实例的 API 管理配置 |
-| [ModMind-MCP](https://github.com/waterpail114514/ModMind-MCP) | 独立维护的 MCP 服务 |
-
-参与开发前请阅读 [贡献说明](CONTRIBUTING.md)。提交时只包含相关源码与必要资源，避免上传本地缓存、凭据和测试运行数据。
-
-## 开源与授权
-
-项目原创代码自 `1.4.4` 起采用 **[AGPL-3.0-only](LICENSE)**；`1.4.3` 及更早版本已发布的 MIT 授权不被撤销。
-
-第三方组件与内置工具适用各自许可证，见 [第三方声明](THIRD_PARTY_NOTICES.md)。ModMind 名称与标志的商标权不随软件许可证授予，见 [商标说明](TRADEMARKS.md)。
+项目代码沿用 **AGPL-3.0-only**。第三方组件的许可证以及 ModMind 名称、标识和官方美术资源的使用条件，请分别查阅仓库内的说明。[LICENSE](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md) · [商标政策](TRADEMARKS.md)

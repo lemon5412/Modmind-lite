@@ -1,4 +1,5 @@
 /// <reference lib="es2022.intl" />
+import { liteEdition } from '../../../shared/edition'
 import { droppedTerminalNoticeIds, noticeHasDetails, noticeHeadline, noticeReportBody } from '../workbenchNotices'
 import { isLiveSpecialist, withoutDockedSpecialists } from './workbenchSpecialistDock'
 import { useWorkbenchFollowups, type FollowupDispatch } from './WorkbenchFollowups'
@@ -6,6 +7,7 @@ import AgentMessage from './AgentMessage'
 import HistorySkeleton from './HistorySkeleton'
 import AgentActivityList from './AgentActivityList'
 import AgentReasoning from './AgentReasoning'
+import AttachmentImages from './AttachmentImages'
 import ContextUsage from './ContextUsage'
 import type { AiModelInfo } from '../../../shared/types'
 import WorkbenchApprovalDialog from './WorkbenchApprovalDialog'
@@ -29,6 +31,10 @@ import type { WorkbenchFeatures } from '../../../shared/workbenchFeatures'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ReplyMarkdown } from './ReplyImages'
 import { useWorkbenchPopover } from '../useWorkbenchPopover'
+import BuildArtifactResult, { ReplyBuildArtifact } from './BuildArtifactResult'
+import { withBuildArtifactRows } from '../buildArtifactRows'
+import type { BuildArtifactLink } from '../../../shared/creationFeedback'
+import { describeWorkRow } from '../chatPresentation'
 import WorkbenchConversation from './WorkbenchConversation'
 import ConversationPickerList from './ConversationPickerList'
 import ChatWelcome from './ChatWelcome'
@@ -98,6 +104,7 @@ export type AgentWorkbenchProps = {
   onOpenChangedFile?: (path: string) => void
   onOpenSpecialist?: (taskId: string, request: string) => void
   onOpenProjectKnowledge?: () => void
+  approvalControl?: React.ReactNode
   composerActions?: React.ReactNode
   conversationRail?: { expanded: boolean; onToggle: () => void }
   project: ProjectInfo
@@ -174,7 +181,7 @@ export type AgentWorkbenchProps = {
 }
 
 export const MarkdownMessage = memo(function MarkdownMessage({ content }: { content: string }): React.JSX.Element {
-  return <ReplyMarkdown content={content} className="agent-markdown" />
+  return <ReplyMarkdown webCards content={content} className="agent-markdown" />
 })
 
 function backendLabel(backend: AgentSettings['codingBackend']): string {
@@ -252,6 +259,7 @@ function groupTimeline(items: AgentWorkbenchTimelineItem[]): TimelineRow[] {
       rows.push(item)
       continue
     }
+    if (liteEdition && item.kind === 'thinking') { rows.push(item); continue }
     if (item.kind === 'thinking' && item.status !== 'running') {
       if (!visibleThinking.has(item.id)) {
         const previous = rows.at(-1)
@@ -290,14 +298,14 @@ export function ReasoningItem({ item }: { item: AgentWorkbenchTimelineItem }): R
   return <AgentReasoning reasoning={item.reasoning} running={item.status === 'running'} startedAt={item.time} expandWhileRunning />
 }
 
-function TimelineItem({ item, humanizeActivity, onEdit, onDelete, onRewind, onOpenFile }: { item: AgentWorkbenchTimelineItem & { separateAnswer?: boolean }; humanizeActivity: (value: string) => string; onEdit?: (id: string, content: string) => void; onDelete?: (id: string) => void; onRewind?: (id: string) => void; onOpenFile?: (path: string) => void }): React.JSX.Element | null {
+function TimelineItem({ item, humanizeActivity, onEdit, onDelete, onRewind, onOpenFile, projectPath }: { projectPath: string; item: AgentWorkbenchTimelineItem & { separateAnswer?: boolean }; humanizeActivity: (value: string) => string; onEdit?: (id: string, content: string) => void; onDelete?: (id: string) => void; onRewind?: (id: string) => void; onOpenFile?: (path: string) => void }): React.JSX.Element | null {
   const content = useMemo(() => humanizeActivity(item.kind === 'answer' || item.kind === 'response' ? splitDiscussionChoices(item.content).content : item.content), [item.kind, item.content, humanizeActivity])
-  if (item.kind === 'user') return <AgentMessage role="user" content={content} time={item.time} onEdit={onEdit ? () => onEdit(item.id, item.content) : undefined} onDelete={onDelete ? () => onDelete(item.id) : undefined} onRewind={onRewind ? () => onRewind(item.id) : undefined} />
+  if (item.kind === 'user') return <AgentMessage role="user" content={content} time={item.time} replay={item.replay} projectPath={projectPath} onEdit={onEdit ? () => onEdit(item.id, item.content) : undefined} onDelete={onDelete ? () => onDelete(item.id) : undefined} onRewind={onRewind ? () => onRewind(item.id) : undefined} />
   if (item.kind === 'thinking') return <ThinkingItem item={item} content={content} />
   if (item.kind === 'reasoning') return <ReasoningItem item={item} />
   if (item.kind === 'start' || item.kind === 'retry' || item.kind === 'history') return <div className="agent-event-muted"><Clock3 size={13} /><span>{content}</span></div>
   if (item.kind === 'diff') return <AgentActivityList onOpenFile={onOpenFile} items={(item.diff ?? []).map(file => ({ ...item, id: item.id + ':' + file.path, kind: 'tool', activity: { kind: 'file', title: '编辑文件', status: 'completed', startedAt: item.time, files: [{ path: file.path, operation: 'edit', added: file.added, removed: file.removed }], output: [...file.additions.map(line => '+ ' + line), ...file.removals.map(line => '- ' + line)].join('\n') } }))} />
-  if (item.kind === 'answer' || item.kind === 'response') return content ? <AgentMessage role="assistant" time={item.time} separateAnswer={item.kind === 'answer' && item.separateAnswer} onDelete={item.kind === 'answer' && onDelete ? () => onDelete(item.id) : undefined} onRewind={item.kind === 'answer' && onRewind ? () => onRewind(item.id) : undefined}><MarkdownMessage content={content} /></AgentMessage> : null
+  if (item.kind === 'answer' || item.kind === 'response') return content ? <AgentMessage role="assistant" time={item.time} separateAnswer={item.kind === 'answer' && item.separateAnswer} onDelete={item.kind === 'answer' && onDelete ? () => onDelete(item.id) : undefined} onRewind={item.kind === 'answer' && onRewind ? () => onRewind(item.id) : undefined}><ReplyBuildArtifact.Provider value={item.replyArtifact}><MarkdownMessage content={content} /></ReplyBuildArtifact.Provider></AgentMessage> : null
   if (item.kind === 'error' || item.kind === 'warning') {
     if (item.terminal !== true) return <div className="agent-event-muted"><CircleAlert size={13} /><span>{content}</span></div>
     // A failure report can carry an entire internal investigation. Only its headline
@@ -434,7 +442,18 @@ export default function AgentWorkbench(props: AgentWorkbenchProps): React.JSX.El
   // Keep the complete persisted projection. Disclosure groups are presentation
   // only and must never remove historical items from the model.
   const displayedTimeline = useMemo(() => aiTimeline, [aiTimeline])
-  const groupedRows = useMemo(() => groupTimeline(displayedTimeline), [displayedTimeline])
+  const [artifactIndex, setArtifactIndex] = useState<{ project: string; links: BuildArtifactLink[] }>()
+  const projectPath = project?.path
+  useEffect(() => {
+    if (!liteEdition || !projectPath || !historyReady || planning || !window.modmind.project.buildArtifacts) return
+    let active = true
+    void window.modmind.project.buildArtifacts(projectPath).then(links => {
+      if (active) setArtifactIndex({ project: projectPath, links })
+    }).catch(() => { if (active) setArtifactIndex(undefined) })
+    return () => { active = false }
+  }, [projectPath, historyReady, planning, props.activeConversationId, props.aiOutputStatus])
+  const groupedRows = useMemo(() => groupTimeline(liteEdition ? withBuildArtifactRows(displayedTimeline,
+    artifactIndex?.project === projectPath ? artifactIndex?.links ?? [] : []) : displayedTimeline), [displayedTimeline, artifactIndex, projectPath])
   // Sub-agents keep a docked panel at the bottom of the conversation while they
   // work, so they stay in view when the main agent scrolls the log. Once every
   // sub-agent settles the panel goes back to being an ordinary log entry.
@@ -498,7 +517,7 @@ export default function AgentWorkbench(props: AgentWorkbenchProps): React.JSX.El
             </button>
           </span>
         </>}
-        {props.conversationRail ? <button
+        {props.conversationRail && !liteEdition ? <button
           type="button"
           className="agent-icon-button agent-conversation-rail-toggle"
           title={props.conversationRail.expanded ? '收起工作台侧栏' : '展开工作台侧栏'}
@@ -510,7 +529,7 @@ export default function AgentWorkbench(props: AgentWorkbenchProps): React.JSX.El
       </div>
     </header>
 
-    {historyReady && timelineRows.length ? <WorkbenchConversation history={props.historyPage} projectPath={project.path} key={`${project.path}:${props.activeConversationId}`} rows={timelineRows} isUserRow={row => row.kind === 'user'} renderRow={(row) => row.kind !== 'tool-group' && isTurnCompletion(row) ? <TurnCompletionCard item={row} onOpenFile={props.onOpenChangedFile} /> : row.kind === 'tool-group' ? <AgentActivityList projectPath={project.path} items={row.items} preparation={row.preparation} humanizeActivity={props.humanizeActivity} onOpenFile={props.onOpenChangedFile} onOpenSpecialist={props.onOpenSpecialist} /> : <><TimelineItem onOpenFile={props.onOpenChangedFile} item={row} humanizeActivity={props.humanizeActivity} onEdit={!composerLocked && historyReady ? props.onEditTimelineItem : undefined} onDelete={!composerLocked && historyReady ? props.onDeleteTimelineItem : undefined} onRewind={!composerLocked && historyReady ? props.onRewindTimelineTo : undefined} />{row.id === choiceAnswer?.id && props.onDiscussionChoice ? <DiscussionChoiceCards choices={splitDiscussionChoices(row.content).choices} disabled={choiceDisabled} onSelect={props.onDiscussionChoice} /> : null}</>} footer={taskState === 'success' && aiPlan && aiPlan.intent !== 'informational' ? <div className="agent-conversation-row"><div className="agent-result-actions">{aiPlan.itemEditorIds?.length && props.onOpenItems ? <button type="button" className="agent-secondary-button" onClick={() => props.onOpenItems?.(aiPlan.itemEditorIds![aiPlan.itemEditorIds!.length - 1])}>在物品与装备中打开</button> : null}<button type="button" className="agent-secondary-button" onClick={props.onTest}><Gamepad2 size={14} />{project.kind === 'server-plugin' ? '进入测试' : '进入游戏测试'}</button>{props.canExportArtifact ? <button type="button" className="agent-secondary-button" onClick={props.onExport}><Download size={14} />导出</button> : null}</div></div> : null} /> : !historyReady ? <HistoryLoadingState key={`${project.path}:${props.activeConversationId}`} historyState={props.historyState} historyMessage={props.historyMessage} onRetryHistory={props.onRetryHistory} onNewConversation={props.onNewConversation} /> : props.emptyState ?? <ChatWelcome key={`${project.path}:${props.activeConversationId}`} mode="workbench" project={project} disabled={composerLocked} onSelect={(prompt) => { props.setPrompt(prompt); composerRef.current?.focus() }} />}
+    {historyReady && timelineRows.length ? <WorkbenchConversation describe={describeWorkRow} conversationId={props.activeConversationId} onOpenFile={props.onOpenChangedFile} history={props.historyPage} projectPath={project.path} key={`${project.path}:${props.activeConversationId}`} rows={timelineRows} isUserRow={row => row.kind === 'user'} renderRow={(row) => row.kind !== 'tool-group' && row.buildArtifact ? <BuildArtifactResult artifact={row.buildArtifact} projectPath={project.path} /> : row.kind !== 'tool-group' && row.buildPending ? <div className="build-pending" role="status"><Clock3 size={14} />{row.content}</div> : row.kind !== 'tool-group' && isTurnCompletion(row) ? <TurnCompletionCard item={row} onOpenFile={props.onOpenChangedFile} /> : row.kind === 'tool-group' ? <AgentActivityList projectPath={project.path} items={row.items} preparation={row.preparation} humanizeActivity={props.humanizeActivity} onOpenFile={props.onOpenChangedFile} onOpenSpecialist={props.onOpenSpecialist} /> : <><TimelineItem projectPath={project.path} onOpenFile={props.onOpenChangedFile} item={row} humanizeActivity={props.humanizeActivity} onEdit={!composerLocked && historyReady ? props.onEditTimelineItem : undefined} onDelete={!composerLocked && historyReady ? props.onDeleteTimelineItem : undefined} onRewind={!composerLocked && historyReady ? props.onRewindTimelineTo : undefined} />{row.id === choiceAnswer?.id && props.onDiscussionChoice ? <DiscussionChoiceCards choices={splitDiscussionChoices(row.content).choices} disabled={choiceDisabled} onSelect={props.onDiscussionChoice} /> : null}</>} footer={taskState === 'success' && aiPlan && aiPlan.intent !== 'informational' ? <div className="agent-conversation-row"><div className="agent-result-actions">{aiPlan.itemEditorIds?.length && props.onOpenItems ? <button type="button" className="agent-secondary-button" onClick={() => props.onOpenItems?.(aiPlan.itemEditorIds![aiPlan.itemEditorIds!.length - 1])}>在物品与装备中打开</button> : null}<button type="button" className="agent-secondary-button" onClick={props.onTest}><Gamepad2 size={14} />{project.kind === 'server-plugin' ? '进入测试' : '进入游戏测试'}</button>{props.canExportArtifact ? <button type="button" className="agent-secondary-button" onClick={props.onExport}><Download size={14} />导出</button> : null}</div></div> : null} /> : !historyReady ? <HistoryLoadingState key={`${project.path}:${props.activeConversationId}`} historyState={props.historyState} historyMessage={props.historyMessage} onRetryHistory={props.onRetryHistory} onNewConversation={props.onNewConversation} /> : props.emptyState ?? <ChatWelcome key={`${project.path}:${props.activeConversationId}`} mode="workbench" project={project} disabled={composerLocked} onSelect={(prompt) => { props.setPrompt(prompt); composerRef.current?.focus() }} />}
     {dockedSpecialists.length ? <div className="agent-docked-specialists">
       <AgentActivityList projectPath={project.path} items={dockedSpecialists} humanizeActivity={props.humanizeActivity} onOpenFile={props.onOpenChangedFile} onOpenSpecialist={props.onOpenSpecialist} />
     </div> : null}
@@ -525,8 +544,19 @@ export default function AgentWorkbench(props: AgentWorkbenchProps): React.JSX.El
         {planning && !hasLiveThinking ? <ProcessingBar label="正在处理" startedAt={props.processingStartedAt} /> : null}
         {planning ? <PlanBar todo={aiTodo} /> : null}
         {attachmentInput.dragging ? <div className="ai-attachment-drop-hint" role="status">松开即可添加文件、图片或文件夹</div> : null}
+        {!props.independent && <AttachmentImages attachments={props.attachments} projectPath={project.path} disabled={inputLocked || attachmentInput.busy} onRemove={id => props.setAttachments(props.attachments.filter(item => item.id !== id))} />}
         <textarea ref={composerRef} aria-label="发送给 AI 的消息" value={props.prompt} onChange={(event) => props.setPrompt(event.target.value)} onKeyDown={(event) => { if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && (!historyReady || attachmentInput.isBusy())) { event.preventDefault(); return }; if (event.key === 'Enter' && event.shiftKey) return; if (props.savingAiPreferences && event.key === 'Enter' && !event.ctrlKey && !event.metaKey) { event.preventDefault(); return } if (event.ctrlKey || event.metaKey) { if (event.key === 'Enter' && !planning) { event.preventDefault(); const textarea = event.currentTarget; const start = textarea.selectionStart; const end = textarea.selectionEnd; props.setPrompt(`${props.prompt.slice(0, start)}\n${props.prompt.slice(end)}`); window.requestAnimationFrame(() => textarea.setSelectionRange(start + 1, start + 1)) } return } if (event.key === 'Enter' && planning && queueEnabled) { event.preventDefault(); enqueue(); return } if (event.key === 'Enter' && !planning && (props.prompt.trim() || props.attachments.length)) { event.preventDefault(); props.onStart() } }} placeholder={planning && queueEnabled ? '追加要求，当前任务完成后发送' : props.placeholder} disabled={inputLocked} rows={2} />
-        <div className="agent-composer-toolbar"><div className="agent-composer-tools">{!props.independent && !legacyBeginnerConversation ? <WorkbenchFeatureControls value={props.workbenchFeatures} disabled={planning} onChange={props.onWorkbenchFeaturesChange} /> : null}{!props.independent ? <>{props.onOpenProjectKnowledge ? <ProjectKnowledgeButton onOpen={props.onOpenProjectKnowledge} disabled={attachmentInput.busy} /> : null}{props.composerActions}<AiAttachmentPicker attachments={props.attachments} onChange={props.setAttachments} disabled={inputLocked} controller={attachmentInput} /></> : null}</div><div className="agent-composer-actions">{props.beginnerAiPreferences ? <QuotaPreferenceControls managedModel={props.managedModel && { ...props.managedModel, disabled: planning || props.managedModel.disabled }} managedCodex preferences={props.beginnerAiPreferences} models={props.beginnerAvailableModels ?? []} connectedProviders={props.beginnerModelProviders} scanning={props.scanningBeginnerModels} disabled={Boolean(props.savingAiPreferences)} switching={props.modelSwitching} message={props.modelSwitchMessage} onCancelWaiting={props.onCancelModelWaiting} onRefresh={props.onScanBeginnerModels} onModelChange={props.onModelChange} onReasoningLevelChange={props.onReasoningLevelChange} onReset={props.onResetAiSelection} /> : null}<ContextUsage usage={latestUsage} />{planning && queueEnabled && hasFollowup && <button type="button" className="agent-mode-pill" onClick={enqueue}>加入队列</button>}{planning ? <button type="button" className="agent-send-button stop" title="停止任务" aria-label="停止任务" onClick={props.onCancel}><Square size={14} fill="currentColor" /></button> : <>{recoveryReady ? <button type="button" className={`agent-send-button resume${resumeInComposer ? '' : ' compact'}`} title="继续未完成的任务" aria-label="继续未完成的任务" onClick={props.onResume}><Play size={resumeInComposer ? 16 : 13} fill="currentColor" strokeWidth={0} /></button> : null}{resumeInComposer ? null : <button type="button" className="agent-send-button" title="发送" aria-label="发送" disabled={!historyReady || attachmentInput.busy || Boolean(props.savingAiPreferences) || (!props.prompt.trim() && !props.attachments.length)} onClick={() => { if (historyReady && !attachmentInput.isBusy()) props.onStart() }}><ArrowUp size={17} strokeWidth={2.7} /></button>}</>}</div></div>
+        <div className="agent-composer-toolbar"><div className="agent-composer-tools">{!props.independent && !legacyBeginnerConversation ? <WorkbenchFeatureControls value={props.workbenchFeatures} disabled={planning} onChange={props.onWorkbenchFeaturesChange} /> : null}{!props.independent ? <>{props.onOpenProjectKnowledge ? <ProjectKnowledgeButton onOpen={props.onOpenProjectKnowledge} disabled={attachmentInput.busy} /> : null}{props.composerActions}<AiAttachmentPicker attachments={props.attachments} onChange={props.setAttachments} disabled={inputLocked} controller={attachmentInput} /></> : null}</div><div className="agent-composer-actions">
+            {props.approvalControl}
+            {props.beginnerAiPreferences ? <QuotaPreferenceControls managedModel={props.managedModel && { ...props.managedModel, disabled: planning || props.managedModel.disabled }} managedCodex preferences={props.beginnerAiPreferences} models={props.beginnerAvailableModels ?? []} connectedProviders={props.beginnerModelProviders} scanning={props.scanningBeginnerModels} disabled={Boolean(props.savingAiPreferences)} switching={props.modelSwitching} message={props.modelSwitchMessage} onCancelWaiting={props.onCancelModelWaiting} onRefresh={props.onScanBeginnerModels} onModelChange={props.onModelChange} onReasoningLevelChange={props.onReasoningLevelChange} onReset={props.onResetAiSelection} /> : null}
+            {planning && queueEnabled && hasFollowup && <button type="button" className="agent-mode-pill" onClick={enqueue}>加入队列</button>}
+            {!planning && recoveryReady && !resumeInComposer && <button type="button" className="agent-send-button resume compact" title="继续未完成的任务" aria-label="继续未完成的任务" onClick={props.onResume}><Play size={13} fill="currentColor" strokeWidth={0} /></button>}
+            <ContextUsage usage={latestUsage} projectPath={project.path} conversationId={props.activeConversationId} busy={planning}>
+              {planning ? <button type="button" className="agent-send-button stop" title="停止任务" aria-label="停止任务" onClick={props.onCancel}><Square size={14} fill="currentColor" /></button>
+                : resumeInComposer ? <button type="button" className="agent-send-button resume" title="继续未完成的任务" aria-label="继续未完成的任务" onClick={props.onResume}><Play size={16} fill="currentColor" strokeWidth={0} /></button>
+                : <button type="button" className="agent-send-button" title="发送" aria-label="发送" disabled={!historyReady || attachmentInput.busy || Boolean(props.savingAiPreferences) || (!props.prompt.trim() && !props.attachments.length)} onClick={() => { if (historyReady && !attachmentInput.isBusy()) props.onStart() }}><ArrowUp size={17} strokeWidth={2.7} /></button>}
+            </ContextUsage>
+          </div></div>
       </footer>
       {props.aiOutputStatus === 'error' && !planning ? <div className="agent-error-footer"><CircleAlert size={14} /><span>任务没有完成，详细信息已保留</span><button type="button" className="agent-text-button" onClick={props.onExportLogs}>{props.independent ? '查看开发日志' : '导出诊断'}</button></div> : null}
     </div>

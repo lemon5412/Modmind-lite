@@ -1,4 +1,4 @@
-import { useLayoutEffect } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 
 let cancelExit: (() => void) | undefined
 
@@ -61,15 +61,19 @@ export function setAppLoading(loading: boolean, immediate = false): void {
 }
 
 /** Keep the HTML splash visible until the newly loaded workspace has painted. */
-export function useAppLoading(loading: boolean): void {
+export function useAppLoading(loading: boolean, immediateFirstReveal = false): void {
+  const firstReveal = useRef(true)
   useLayoutEffect(() => {
     if (loading) {
       setAppLoading(true)
       return
     }
     let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => setAppLoading(false))
+      const immediate = firstReveal.current && immediateFirstReveal
+      firstReveal.current = false
+      if (immediate) setAppLoading(false, true)
+      else frame = requestAnimationFrame(() => setAppLoading(false))
     })
     return () => cancelAnimationFrame(frame)
-  }, [loading])
+  }, [loading, immediateFirstReveal])
 }

@@ -1,0 +1,28 @@
+.build-artifact-result {
+  display: grid;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  color: var(--agent-text-1);
+  background: var(--theme-surface);
+}
+.build-success, .build-artifact-file, .build-artifact-file a, .build-pending {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.build-success { color: #14734a; font-size: 12px; font-weight: 600; }
+.build-artifact-file { min-width: 0; flex-wrap: wrap; }
+.build-artifact-file a { color: #065fc4; font-weight: 600; text-decoration: none; min-width: 0; overflow-wrap: anywhere; }
+.agent-markdown a.build-file-link { color: #065fc4; text-decoration: underline; text-underline-offset: 2px; }
+.dark-mode .agent-markdown a.build-file-link { color: #80baff; }
+.build-artifact-file a:hover, .build-artifact-file a:focus-visible { text-decoration: underline; }
+.build-artifact-file svg { flex-shrink: 0; }
+.build-artifact-file small, .build-artifact-path { color: var(--agent-text-2); font-size: 12px; }
+.build-artifact-path { overflow-wrap: anywhere; }
+.build-artifact-file button { display: inline-flex; align-items: center; border: 0; padding: 3px; border-radius: 4px; background: transparent; color: var(--agent-text-2); cursor: pointer; }
+.build-artifact-file button:hover { background: var(--agent-fill-2); }
+.build-artifact-feedback, .build-pending { color: var(--agent-text-2); font-size: 13px; }
+.dark-mode .build-success { color: #78dba9; }
+.dark-mode .build-artifact-file a { color: #80baff; }
+

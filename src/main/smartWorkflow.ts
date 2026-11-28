@@ -194,7 +194,7 @@ export function continuesModpackInstall(request: string): boolean {
     || /(?:让你|要你|我说的是).{0,12}(?:落地|安装|补齐)/i.test(request)
 }
 
-export const MODPACK_INSTALL_GUIDANCE = '整合包清单由主代理使用当前项目的托管工具落地。先用项目知识 search 按标题找条目，再以返回的 ID 用 get 取得全文；逐项对照现有锁和目标版本。调查若依赖清单，把相关条目原文随工单交给专员。按依赖分批预览与安装，精确目录预览只传 plan: {catalogPlanId} 应用，回读锁与文件确认每批结果，继续处理剩余项。收到调查报告后按证据补查或派工，安装工具仍由主代理调用。先完成清单中的安装和冲突处理，再做整包客户端或服务端验收。有真实阻塞项就指出项名和具体原因，继续其他获准项。'
+export const MODPACK_INSTALL_GUIDANCE = '整合包清单由主代理使用当前项目的托管工具落地。先用项目知识 search 按标题找条目，再以返回的 ID 用 get 取得全文；逐项对照现有锁和目标版本。启用子代理并派出调查时，把相关条目原文随工单交给专员。按依赖分批预览与安装，精确目录预览只传 plan: {catalogPlanId} 应用，回读锁与文件确认每批结果，继续处理剩余项。按现有证据补查，安装工具仍由主代理调用。先完成清单中的安装和冲突处理，再做整包客户端或服务端验收。有真实阻塞项就指出项名和具体原因，继续其他获准项。'
 
 export const WORKBENCH_COORDINATOR_GUIDANCE = '你负责澄清目标、分工、必要的整体验收和最终答复，不亲手制作。用 modmind_workflow_delegate 的 operation=batch 按交付物一次派工；代码、配方、任务脚本和配置工单写清输出路径，制作专员可立即改项目并回读；只要候选草稿时派 fileMode=draft。把原始文件路径或只读子目录交给专员，主会话按摘要和回执跟进。构建和游戏验证使用用户已启用的工作台服务，按任务影响选择最小检查。'
 

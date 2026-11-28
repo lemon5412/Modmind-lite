@@ -1,6 +1,8 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
+import { parseDetachedChat } from '../../shared/detachedChat'
+import ConversationHistoryPreview from './components/ConversationHistoryPreview'
 import { AppErrorBoundary } from './components/AppErrorBoundary'
 import AppBackground from './components/AppBackground'
 import AppScrollbars from './components/AppScrollbars'
@@ -24,6 +26,9 @@ window.addEventListener('error', event => reportPageError(event.error ?? event.m
 window.addEventListener('unhandledrejection', event => reportPageError(event.reason, 'page-unhandled-rejection'))
 
 const externalPluginOverlay = new URLSearchParams(window.location.search).has('pluginOverlay')
+const params = new URLSearchParams(window.location.search)
+const chat = params.get('detached') === '1' ? parseDetachedChat(params.get('view')) : null
+if (chat) setAppLoading(false, true)
 if (externalPluginOverlay) {
   document.documentElement.classList.add('plugin-overlay-window-document')
   setAppLoading(false, true)
@@ -35,7 +40,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
       <AppScrollbars />
       <style>{selectStyles}</style>
       {!externalPluginOverlay && <AppBackground />}
-      {externalPluginOverlay ? <ExternalPluginOverlayRoot /> : <App />}
+      {externalPluginOverlay ? <ExternalPluginOverlayRoot /> : chat ? <ConversationHistoryPreview standalone projectPath={chat.path} surface={chat.surface} target={{id:chat.id,title:params.get('chatTitle') || '对话'}} onClose={() => void window.modmind.app.close()}/> : <App />}
     </AppErrorBoundary>
   </React.StrictMode>
 )

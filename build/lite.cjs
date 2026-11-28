@@ -1,0 +1,16 @@
+const { build } = require('../package.json')
+
+module.exports = {
+  ...build,
+  extends: null,
+  compression: 'normal',
+  appId: 'dev.modmind.desktop.lite',
+  productName: 'ModMind Lite',
+  extraMetadata: { name: 'modmind-lite', productName: 'ModMind Lite', version: '2.0.6' },
+  protocols: [],
+  directories: { output: 'release-lite-windows' },
+  files: [...build.files.filter(file => file !== 'out/**/*'), { from: 'out-lite', to: 'out', filter: ['**/*'] }],
+  extraResources: build.extraResources.filter(entry => !['developer-kit', 'reinstall-app.ps1'].includes(entry.to)),
+  win: { target: 'zip', icon: build.win.icon, artifactName: 'ModMind-Lite-${version}-win-${arch}.${ext}' },
+  publish: null
+}

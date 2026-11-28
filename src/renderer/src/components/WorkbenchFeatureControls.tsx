@@ -1,11 +1,11 @@
 import { useFeaturePlugins } from '../featurePlugins'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
-import { Box, Check, Image, Monitor, SlidersHorizontal, Terminal } from 'lucide-react'
+import { Box, Check, Image, Monitor, SlidersHorizontal, Terminal, Users } from 'lucide-react'
 import { WORKBENCH_FEATURES, type WorkbenchFeatures } from '../../../shared/workbenchFeatures'
 import { useWorkbenchPopover } from '../useWorkbenchPopover'
 import './workbench-feature-controls.css'
 
-const icons = { renderedTesting: Monitor, headlessTesting: Terminal, imageGeneration: Image, modeling: Box }
+const icons = { renderedTesting: Monitor, headlessTesting: Terminal, imageGeneration: Image, modeling: Box, subagents: Users }
 
 export default function WorkbenchFeatureControls({ value, disabled, onChange }: {
   value: WorkbenchFeatures

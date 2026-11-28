@@ -70,14 +70,14 @@ describe('moved project metadata', () => {
     const snapshot = path.join(data, 'snapshots', 'snapshot-1')
     await fs.mkdir(path.join(snapshot, 'files'), {recursive: true})
     await fs.writeFile(path.join(snapshot, 'snapshot.json'), JSON.stringify({
-      id: 'snapshot-1', taskId: 'task-1', projectPath: 'E:\\AAAMOD\\villagerwheretogo'
+      id: 'snapshot-1', taskId: 'task-1', projectPath: 'E:\\SampleProjects\\sample-mod'
     }), 'utf8')
     await fs.writeFile(path.join(data, 'active-ai-task.json'), JSON.stringify({
-      taskId: 'task-1', snapshotId: 'snapshot-1', projectPath: 'E:\\AAAMOD\\villagerwheretogo', sessionId: 'old-session'
+      taskId: 'task-1', snapshotId: 'snapshot-1', projectPath: 'E:\\SampleProjects\\sample-mod', sessionId: 'old-session'
     }), 'utf8')
     const context = path.join(data, 'external-agents', 'agent-context.md')
     await fs.mkdir(path.dirname(context), {recursive: true})
-    await fs.writeFile(context, 'Project path: E:\\AAAMOD\\villagerwheretogo\n', 'utf8')
+    await fs.writeFile(context, 'Project path: E:\\SampleProjects\\sample-mod\n', 'utf8')
     await fs.writeFile(path.join(path.dirname(context), 'session-codex.json'), '{}', 'utf8')
 
     await expect(migrateMovedProjectMetadata(project)).resolves.toMatchObject({relocated: true, discardedActiveTask: false})

@@ -7,10 +7,15 @@ import { listProjectDirectory, resolveReadablePath } from './projectTextRead'
 import type { ProjectInfo } from '../shared/types'
 import type { AiActivity } from '../shared/aiActivity'
 import type { AiTokenUsage } from '../shared/types'
+import { EventEmitter } from 'node:events'
+import { ReadableWorkbenchJournal } from './readableWorkbenchJournal'
+import { pngEvidence } from './textureEvidence'
 import type { SpecialistSessionEvent, SpecialistSessionHeader, SpecialistSessionPage } from '../shared/specialistSession'
 import { specialistGapNoticePrefix } from '../shared/specialistSession'
 import { MODPACK_MANIFEST } from './modpackService'
 import { MODPACK_LOCK_FILE } from './modpackLockService'
+import type { SpecialistImages } from './specialistImages'
+import { liteEdition } from '../shared/edition'
 import { withProjectMutation } from './projectMutation'
 
 const hash = (s: string | Buffer) => createHash('sha256').update(s).digest('hex')
@@ -25,6 +30,7 @@ export const MODPACK_PREPARATION_KEY = 'modpack-selection-and-compatibility'
 export const modpackResearchActions = new Set(['modpack_discover', 'mcmod_search', 'mcmod_files'])
 const TRAIL_PAGE_LIMIT = 400
 /** A finished page must include the last queued write for this receipt. */
+const readableTrails = new ReadableWorkbenchJournal(true)
 const trailWrites = new Map<string, Promise<void>>()
 const leases = new Set<string>()
 function text(value: unknown, max: number) {
@@ -48,6 +54,7 @@ export interface SpecialistOrder {
   light?: boolean
 }
 interface Receipt extends SpecialistOrder {
+  progress?: { stage: string; updatedAt: string; lastSuccess?: string; lastError?: string }
   turn?: string
   id: string; status: 'queued' | 'running' | 'ready' | 'draft' | 'completed' | 'failed' | 'interrupted'; startedAt: string
   finishedAt?: string; model: string; summary?: string; files: string[]; usage?: AiTokenUsage
@@ -57,11 +64,12 @@ interface Receipt extends SpecialistOrder {
 const projectAuthorSkills = new Set(['minecraft-mod-development', 'minecraft-addon-development', 'minecraft-server-plugin-development',
   'minecraft-content-assets', 'minecraft-modpack-authoring', 'minecraft-build-repair', 'minecraft-combat-animation', 'minecraft-combat-vfx'])
 function allowsProjectFiles(order: SpecialistOrder): boolean {
+  if (liteEdition && order.skill === 'modmind-image-assets') return order.outputs.length > 0 && order.outputs.every(file => /\.png$/i.test(file))
   return projectAuthorSkills.has(order.skill) && order.outputs.length > 0 && order.outputs.every(file =>
     /\.(?:json5?|snbt|toml|ya?ml|cfg|conf|properties|mcmeta|mcfunction|js|ts|zs|java|kt|kts|gradle|xml|txt|lang|md)$/i.test(file) &&
     ![MODPACK_MANIFEST, MODPACK_LOCK_FILE].includes(file.toLowerCase()))
 }
-type ProjectFileAccess = (file: string, value?: string) => Promise<Buffer | null>
+type ProjectFileAccess = (file: string, value?: string | Buffer) => Promise<Buffer | null>
 /** The receipt identity is visible to the worker so its own trajectory can be recorded. */
 export interface SpecialistContext extends SpecialistOrder {
   id: string; startedAt: string; model: string
@@ -103,9 +111,24 @@ async function writeFile(root: string, file: string, data: string | Buffer, befo
 }
 
 /** The active receipt determines where declared outputs are read and written. */
-export async function specialistFile(order: SpecialistOrder & Pick<SpecialistContext, 'projectFile'>, workspace: string, input: Record<string, unknown>, signal: AbortSignal, skillDirectory?: string, sourceProject?: ProjectInfo) {
+export async function specialistFile(order: SpecialistOrder & Pick<SpecialistContext, 'projectFile'>, workspace: string, input: Record<string, unknown>, signal: AbortSignal, skillDirectory?: string, sourceProject?: ProjectInfo, images?: SpecialistImages) {
   signal.throwIfAborted()
+  if (images && order.skill === 'modmind-image-assets' && input.operation === 'list-images') return { files: await images.list() }
   const file = text(input.path,384)
+  if (images && order.skill === 'modmind-image-assets' && input.operation === 'read-image') {
+    const bytes = order.outputs.includes(file) ? (order.projectFile ? await order.projectFile(file) : await content(workspace, file)) : await images.png(file)
+    if (!bytes) throw new Error('约定贴图尚未写入')
+    return { path: file, ...await pngEvidence(bytes), dataUrl: 'data:image/png;base64,' + bytes.toString('base64') }
+  }
+  if (images && order.skill === 'modmind-image-assets' && input.operation === 'save-image') {
+    if (!order.outputs.includes(file) || !/\.png$/i.test(file)) throw new Error('请指定本专项约定的 PNG 输出')
+    const bytes = await images.png(input.sourcePath)
+    const evidence = await pngEvidence(bytes)
+    signal.throwIfAborted()
+    if (order.projectFile) await order.projectFile(file, bytes)
+    else await writeFile(workspace, file, bytes, async () => signal.throwIfAborted())
+    return { path: file, ...evidence, saved: true, location: order.projectFile ? 'project' : 'draft' }
+  }
   const reference = skillDirectory && /^skill:references\/(?:[\w.-]+\/)*[\w.-]+\.(?:md|json|txt)$/i.test(file)
   const staged = order.inputs.includes(file) || order.outputs.includes(file)
   let readRoot = workspace
@@ -128,13 +151,14 @@ export async function specialistFile(order: SpecialistOrder & Pick<SpecialistCon
     if (/\.(?:png|jpe?g|webp)$/i.test(file)) {
       if (bytes.length > 8*1024*1024) throw new Error('参考图超过 8 MiB')
       const mime = /\.png$/i.test(file) ? 'png' : /\.webp$/i.test(file) ? 'webp' : 'jpeg'
-      return { path:file, dataUrl:'data:image/'+mime+';base64,'+bytes.toString('base64') }
+      return { path:file, ...(images && mime === 'png' ? await pngEvidence(bytes) : {}), dataUrl:'data:image/'+mime+';base64,'+bytes.toString('base64') }
     }
     const offset = input.offset ?? 0
     if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) throw new Error('读取位置无效')
     const source = bytes.toString('utf8')
     return { path:file, text:source.slice(offset,offset+12000), nextOffset: offset+12000 < source.length ? offset+12000 : null }
   }
+  if (images && input.operation === 'write' && /\.png$/i.test(file)) throw new Error('用 save-image 和回执里的 sourcePath 交付 PNG')
   if (input.operation !== 'write' || !order.outputs.includes(file) || typeof input.content !== 'string' || input.content.length > 1024*1024) throw new Error('写入需要约定的输出文件和文本内容')
   if (order.projectFile) {
     await order.projectFile(file, input.content)
@@ -150,15 +174,34 @@ export function specialistTrailPath(root: string, id: string): string {
   return path.join(root, '.modmind', 'specialists', 'sessions', id + '.jsonl')
 }
 
+function specialistReplayPath(root: string, visible: string): string {
+  return path.join(root, '.modmind', 'workbench-store', 'specialist-replay', path.basename(visible))
+}
+
+export async function prepareSpecialistJournals(root: string): Promise<void> {
+  const directory = path.join(root, '.modmind', 'specialists', 'sessions')
+  const entries = await fs.readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; return [] })
+  for (const entry of entries) {
+    if (!entry.isFile() || !/^[a-f0-9]{64}\.jsonl$/u.test(entry.name)) continue
+    const file = path.join(directory, entry.name)
+    const migrated = (trailWrites.get(file) ?? Promise.resolve()).then(() => readableTrails.migrate(specialistReplayPath(root, file), file))
+    trailWrites.set(file, migrated)
+    try { await migrated } finally { if (trailWrites.get(file) === migrated) trailWrites.delete(file) }
+  }
+}
+
 /** Skip individual oversized events. A durable marker also fits when the JSONL is full. */
 export function appendSpecialistTrail(root: string, id: string, event: SpecialistSessionEvent): Promise<void> {
   let file: string
   try { file = specialistTrailPath(root, id) } catch { return Promise.resolve() }
+  const replay = specialistReplayPath(root, file)
   const line = JSON.stringify(event) + '\n'
   const bytes = Buffer.byteLength(line)
   const write = (trailWrites.get(file) ?? Promise.resolve()).then(async () => {
     await fs.mkdir(path.dirname(file), { recursive: true })
-    const size = await fs.stat(file).then(stat => stat.size).catch((error: NodeJS.ErrnoException) => {
+    await fs.mkdir(path.dirname(replay), { recursive: true })
+    await readableTrails.migrate(replay, file)
+    const size = await fs.stat(replay).then(stat => stat.size).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return 0
       throw error
     })
@@ -167,10 +210,14 @@ export function appendSpecialistTrail(root: string, id: string, event: Specialis
       const omitted: SpecialistSessionEvent = { kind: 'output', payload: { kind: 'warning', time: event.payload.time,
         content: '这条过程记录超过剩余容量，已省略正文。', notice: { key: specialistGapNoticePrefix + size, detail: '回放记录缺失' }, terminal: false, recoverable: true } }
       const marker = JSON.stringify(omitted) + '\n'
-      if (size + Buffer.byteLength(marker) <= TRAIL_MAX_BYTES) await fs.appendFile(file, marker)
+      if (size + Buffer.byteLength(marker) <= TRAIL_MAX_BYTES) {
+        await fs.appendFile(replay, marker)
+        await readableTrails.sync(replay, file)
+      }
       return
     }
-    await fs.appendFile(file, line)
+    await fs.appendFile(replay, line)
+    await readableTrails.sync(replay, file)
   }).catch(async () => {
     // Keep valid records readable after a failed append, too.
     await fs.appendFile(file + '.incomplete', '').catch(() => undefined)
@@ -183,7 +230,8 @@ export function appendSpecialistTrail(root: string, id: string, event: Specialis
 export async function readSpecialistSession(root: string, id: string, header: SpecialistSessionHeader, finished: boolean, offset = 0, limit = TRAIL_PAGE_LIMIT): Promise<SpecialistSessionPage> {
   const file = specialistTrailPath(root, id)
   await trailWrites.get(file)
-  const data = await fs.readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return ''; throw error })
+  const replay = specialistReplayPath(root, file)
+  const data = await fs.readFile(replay, 'utf8').catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return fs.readFile(file, 'utf8'); throw error }).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return ''; throw error })
   const events: SpecialistSessionEvent[] = []
   let truncated = await fs.stat(file + '.incomplete').then(() => true).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return false
@@ -271,6 +319,8 @@ export class WorkbenchSpecialists {
   private readonly lifetime = new AbortController()
   private owned = new Map<string, Promise<void>>()
   private results = new Map<string, Receipt>()
+  private readonly milestones = new EventEmitter()
+  private readonly deliveredReceipts = new Map<string, string>()
   private packPreparation?: string
   private packPreparationRead = false
   /** Orders wait for a free slot instead of failing, so the coordinator never has to do the work itself. */
@@ -321,6 +371,22 @@ export class WorkbenchSpecialists {
   /** Appends one event to this receipt's own trajectory; it never reaches the main transcript. */
   recordTrail(id: string, event: SpecialistSessionEvent): void {
     void appendSpecialistTrail(this.root, id, event)
+    const r = this.results.get(id)
+    if (!r || r.finishedAt) return
+    const activity = event.kind === 'output' ? event.payload.activity : undefined
+    const stage = activity?.title || (event.kind === 'progress' ? event.payload.title : '')
+    if (!stage) return
+    const failed = activity?.status === 'failed'
+    const changedStage = r.progress?.stage !== stage || activity?.status === 'completed' && r.progress?.lastSuccess !== stage
+    r.progress = {
+      ...r.progress, stage, updatedAt: event.payload.time,
+      ...(activity?.status === 'completed' ? { lastSuccess: stage } : {}),
+      ...(failed ? { lastError: (activity.detail || stage).slice(0, 200) } : {})
+    }
+    if (failed || changedStage) {
+      this.milestones.emit(id)
+      if (!r.peer && (failed || activity?.status === 'completed')) this.emit(r, false)
+    }
   }
   /** Reads one page of this receipt's trajectory; the reader polls until `finished`. */
   async readSession(id: string, offset = 0, limit = TRAIL_PAGE_LIMIT): Promise<SpecialistSessionPage | undefined> {
@@ -355,7 +421,7 @@ export class WorkbenchSpecialists {
       specialist: { taskId: receipt.id, request: receipt.request.slice(0, 200), skill: receipt.skill, phase: receipt.status,
         peer: receipt.peer ? (/ B$/.test(receipt.key) ? 'B' : 'A') : undefined, sealed },
       status: receipt.error ? 'failed' : receipt.status === 'queued' ? 'running' : receipt.status === 'ready' ? 'running' : receipt.status === 'draft' ? 'completed' : receipt.status, startedAt: receipt.startedAt, completedAt: receipt.finishedAt,
-      detail: [receipt.key, receipt.skill, receipt.model, receipt.status === 'queued' ? '等待空闲专员' : '', drafts.length ? '已存草稿' : '', seconds !== undefined ? seconds+' 秒' : '',
+      detail: [receipt.key, receipt.skill, receipt.model, !sealed && receipt.status === 'running' && receipt.progress?.stage, receipt.status === 'queued' ? '等待空闲专员' : '', drafts.length ? '已存草稿' : '', seconds !== undefined ? seconds+' 秒' : '',
         usage?.inputTokens !== undefined ? '输入 '+usage.inputTokens+' token' : '', usage?.outputTokens !== undefined ? '输出 '+usage.outputTokens+' token' : '',
         receipt.model.startsWith('quota /') ? '实扣以账户账单为准' : '', sealed ? '等待两份调查结果' : receipt.error ?? receipt.summary].filter(Boolean).join(' · '),
       files: [...receipt.files, ...drafts].map(file => ({ path: file, operation: receipt.before[file] ? 'edit' : 'create' }))
@@ -363,6 +429,8 @@ export class WorkbenchSpecialists {
   }
   private async read(id: string): Promise<Receipt | undefined> {
     if (!/^[a-f0-9]{64}$/.test(id)) throw new Error('专项回执编号无效')
+    const live = this.results.get(id)
+    if (live && this.owned.has(path.join(this.base, id))) return live
     const file = 'receipts/' + id + '.json'
     assertAgentWriteAllowed(this.base, file)
     const data = await fs.readFile(path.join(this.base, file), 'utf8').catch((e: NodeJS.ErrnoException) => { if (e.code === 'ENOENT') return undefined; throw e })
@@ -388,13 +456,16 @@ export class WorkbenchSpecialists {
     if ((receipt.status === 'running' || receipt.status === 'queued') && !running.has(path.join(this.base, id))) receipt.status = 'interrupted'
     return receipt
   }
-  private async view(r: Receipt) {
+  private async view(r: Receipt, collect = false) {
     const peer = r.peer ? await this.read(r.peer) : undefined
     const sealed = Boolean(r.peer && (!peer?.finishedAt || !r.finishedAt))
+    if (collect && !sealed && r.finishedAt) this.deliveredReceipts.set(r.id, r.finishedAt)
     const directory = r.draftFiles?.length || ['ready','draft','completed'].includes(r.status) ? path.join(this.base, 'drafts', r.id) : this.workspace(r)
     const modelCards = r.status === 'completed' ? r.files.filter(file => /\.bbmodel$/i.test(file)).map(file =>
       '[' + path.basename(file) + '](modmind-model:?path=' + encodeURIComponent(file) + ')') : []
-    return { taskId: r.id, key: r.key, skill: r.skill, fileMode: r.skill === 'diagnosis' ? 'read-only' : r.fileMode ?? 'draft', status: r.status, model: r.model, files: r.files, modelCards, draftFiles: r.draftFiles, peer: r.peer, sealed: sealed || undefined, summary: sealed ? undefined : r.summary, error: sealed ? undefined : r.error, usage: r.usage,
+    return { taskId: r.id, key: r.key, skill: r.skill, progress: sealed ? undefined : this.results.get(r.id)?.progress ?? r.progress,
+      outputs: sealed ? undefined : r.outputs.map(file => ({ path: file, sha256: r.projectWrites?.[file]?.next, state: r.status === 'completed' ? 'final' : r.projectWrites?.[file] ? 'written-provisional' : 'pending' })),
+      fileMode: r.skill === 'diagnosis' ? 'read-only' : r.fileMode ?? 'draft', status: r.status, model: r.model, files: r.files, modelCards, draftFiles: r.draftFiles, peer: r.peer, sealed: sealed || undefined, summary: sealed ? undefined : r.summary, error: sealed ? undefined : r.error, usage: r.usage,
       ...(Object.keys(r.projectWrites ?? {}).some(file => r.before[file] != null) ? { originalsDirectory: path.relative(this.root, path.join(this.base, 'originals', r.id)).replaceAll('\\', '/') } : {}),
       draftDirectory: path.relative(this.root, directory).replaceAll('\\', '/') }
   }
@@ -413,7 +484,7 @@ export class WorkbenchSpecialists {
     const op = input.operation
     if (op === 'list') {
       const tasks = await this.storedReceipts()
-      const rows = await Promise.all(tasks.sort((a,b) => b.startedAt.localeCompare(a.startedAt)).slice(0,32).map(r => this.view(r)))
+      const rows = await Promise.all(tasks.sort((a,b) => b.startedAt.localeCompare(a.startedAt)).slice(0,32).map(r => this.view(r, true)))
       if (rows.some(r => r.taskId === this.packPreparation && r.status === 'completed')) this.packPreparationRead = true
       return rows
     }
@@ -425,8 +496,10 @@ export class WorkbenchSpecialists {
         if (typeof waitMs !== 'number' || !Number.isSafeInteger(waitMs) || waitMs < 0 || waitMs > 45000) throw new Error('专项等待时间为 0 到 45000 毫秒')
         if (job && waitMs > 0) {
           let timer: ReturnType<typeof setTimeout> | undefined
-          try { await Promise.race([job, new Promise<void>(resolve => { timer = setTimeout(resolve, waitMs) })]) }
-          finally { clearTimeout(timer) }
+          let wake!: () => void
+          const change = new Promise<void>(resolve => { wake = resolve; if (input.waitForProgress === true) this.milestones.once(id, wake); timer = setTimeout(wake, waitMs) })
+          try { await Promise.race([job, change]) }
+          finally { clearTimeout(timer); this.milestones.off(id, wake) }
         }
       }
       const r = await this.read(id)
@@ -438,7 +511,7 @@ export class WorkbenchSpecialists {
       }
       this.results.set(r.id, r)
       if (r.id === this.packPreparation && r.status === 'completed') this.packPreparationRead = true
-      return this.view(r)
+      return this.view(r, true)
     }
     if (op !== 'start' && op !== 'diagnose-pair' && op !== 'batch') throw new Error('未知专项操作')
     // A batch dispatches several independent deliverables in one call, so the coordinator
@@ -456,7 +529,8 @@ export class WorkbenchSpecialists {
       ...(fileMode ? { fileMode } : {}),
       ...(input.light === true ? { light: true } : {}), ...(scope ? { sourceDirectory: scope } : {}) }
     if (skill === 'diagnosis' ? order.outputs.length > 0 : !order.outputs.length) throw new Error('调查只读；制作需要声明交付文件')
-    if (fileMode === 'project' && !allowsProjectFiles(order)) throw new Error('直接写项目需要制作专员及明确的源码、配方、脚本或配置文件')
+    if (fileMode === 'project' && !allowsProjectFiles(order)) throw new Error(liteEdition && skill === 'modmind-image-assets'
+      ? '图片专项需要将 outputs 声明为要交付的 PNG 文件' : '直接写项目需要制作专员及明确的源码、配方、脚本或配置文件')
     const idFor = (item: SpecialistOrder) => hash(JSON.stringify([this.turn, item]))
     if (pair) {
       const [a,b] = [' A',' B'].map(suffix => ({ ...order, key: order.key + suffix }))
@@ -486,14 +560,14 @@ export class WorkbenchSpecialists {
     await this.start(r, false)
     return this.view(r)
   }
-  private projectFile(r: Receipt, workspace: string, signal: AbortSignal, file: string, value?: string): Promise<Buffer | null> {
+  private projectFile(r: Receipt, workspace: string, signal: AbortSignal, file: string, value?: string | Buffer): Promise<Buffer | null> {
     return withProjectMutation(this.root, async () => {
       signal.throwIfAborted()
       if (r.fileMode !== 'project' || !r.outputs.includes(file) && !(value === undefined && r.inputs.includes(file))) throw new Error('文件超出派工范围')
       const current = await content(this.root, file)
       if (value === undefined) return current
       if (!value.length) throw new Error('约定输出不能为空')
-      if (/\.(?:json|mcmeta)$/i.test(file)) JSON.parse(value.replace(/^\uFEFF/, ''))
+      if (typeof value === 'string' && /\.(?:json|mcmeta)$/i.test(file)) JSON.parse(value.replace(/^\uFEFF/, ''))
       const previous = current && hash(current)
       const bytes = Buffer.from(value), next = hash(bytes)
       const prior = r.projectWrites?.[file]
@@ -511,7 +585,9 @@ export class WorkbenchSpecialists {
       })
       r.projectWrites[file] = { previous: next, next }
       if (!r.files.includes(file)) r.files.push(file)
+      r.progress = { ...r.progress, stage: '已写入，待最终验收', updatedAt: new Date().toISOString(), lastSuccess: '已写入 ' + file }
       await this.save(r)
+      this.milestones.emit(r.id)
       return bytes
     })
   }
@@ -638,6 +714,8 @@ export class WorkbenchSpecialists {
             for (const file of r.outputs) {
               const draft = await content(draftSummary ? snapshot : workspace, file)
               if (!draft?.length) throw new Error('草稿缺少约定内容 ' + file)
+              if (!result.draftOnly && r.skill === 'modmind-image-assets' && r.fileMode === 'project' &&
+                  /\.png$/i.test(file) && r.projectWrites?.[file]?.next !== hash(draft)) throw new Error('尚未确认专员写入约定贴图：' + file)
               if (hash(draft) !== r.before[file]) changedDrafts.push(file)
               if (!draftSummary) await writeFile(snapshot, file, draft)
             }
@@ -699,6 +777,25 @@ export class WorkbenchSpecialists {
     void job.catch(() => undefined)
     await prepared
   }
+  async collectUnread(): Promise<string | undefined> {
+    const unread = [...this.results.values()].filter(r => r.turn === this.turn && r.finishedAt && this.deliveredReceipts.get(r.id) !== r.finishedAt)
+    const summaries = []
+    for (const receipt of unread) {
+      const view = await this.view(receipt, true)
+      if (!view.sealed) summaries.push({ taskId: view.taskId, key: view.key, status: view.status, outputs: view.outputs,
+        summary: view.summary?.slice(0, 600), error: view.error?.slice(0, 400) })
+    }
+    if (summaries.length) return '专员工单已结束，下面是尚未收取的回执。结合验收结果答复；需要详情可用原 taskId 查询。\n' + JSON.stringify(summaries)
+  }
+
+  pendingStages() {
+    return [...this.results.values()].filter(r => r.turn === this.turn && ['queued','running','ready'].includes(r.status)).map(r => ({ key: r.key, stage: r.progress?.stage ?? r.status }))
+  }
+
+  finalTextures() {
+    return [...this.results.values()].filter(r => r.turn === this.turn && r.status === 'completed' && r.skill === 'modmind-image-assets').flatMap(r => r.files)
+  }
+
   async settle() { await Promise.all(this.owned.values()) }
   /**
    * The plan says which domains this turn needs. A coordinator that answers without

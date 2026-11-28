@@ -6,7 +6,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { Version } from '@xmcl/core'
 
 const arg = name => process.argv.find(value => value.startsWith(`--${name}=`))?.slice(name.length + 3)
-const resources = path.resolve(arg('resources') || 'D:/Codex/UserData/worktrees/modmind-1-4-14/modmind/test-results/game-control-matrix-resources')
+const resources = path.resolve(arg('resources') || 'test-results/game-control-matrix-resources')
 const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'mm-sdl-binding-'))
 const java = path.resolve(process.env.APPDATA, '.minecraft/runtime/java-runtime-epsilon/bin/java.exe')
 const jar = path.resolve(arg('jar') || 'test-results/game-control-build/game-control-candidate.jar')

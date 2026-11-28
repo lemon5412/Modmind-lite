@@ -56,7 +56,7 @@ for (const name of [installerName, ...pluginNames]) sums.push(`${createHash('sha
 await fs.writeFile(path.join(output, 'SHA256SUMS.txt'), sums.join('\n') + '\n')
 await fs.writeFile(path.join(output, '使用说明.md'), `# ModMind 1.5.0-plugintest r7\n\n` +
   `安装器：${installerName}。应用内版本为 1.5.0-plugintest；r7 修复模型原生视图遮挡弹窗，并拆出媒体运行依赖。\n\n` +
-  `1. 升级时保留安装器检测到的原安装位置和安装范围。当前测试版位于 D:\\Program Files (x86)\\Modmindtest\\ModMind Plugin Test；全新安装请选择 Modmindtest 测试目录，启动 ModMind Plugin Test。它使用独立的应用标识和用户配置目录。\n` +
+  `1. 升级时保留安装器检测到的原安装位置和安装范围。全新安装请选择 Modmindtest 测试目录，启动 ModMind Plugin Test。它使用独立的应用标识和用户配置目录。\n` +
   `2. 模组、整合包和服务端插件工作台完全内置，直接从随包资源加载，无需安装，不能停用或卸载；其他功能按需安装。\n` +
   `3. 在「设置 → 集成 → 应用功能插件 → 安装功能插件」选择本目录的 .mmfeature 文件，确认信任后即刻加载。它与原第三方插件管理分开。\n` +
   `   声音和发布需要先安装 media-runtime.mmfeature（媒体处理支持，包含 FFmpeg）。其他插件不需要它。已安装 R6 模型、声音或发布插件时，先卸载对应旧包，再装本目录新版，保存的数据会保留。\n` +

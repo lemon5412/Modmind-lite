@@ -83,7 +83,7 @@ describe('DiagnosticJournal', () => {
       'https://user:pass@x.test/a?api_key=123&code=456',
       'password="pw"',
       'sk-abcdefghijklmnop',
-      'ghp_abcdefghijklmnopqrstuvwxyz123456'
+      ('ghp_' + 'x'.repeat(32))
     ].join('\n')
     const output = redactDiagnosticText(input)
     expect(output).not.toContain('abc')
@@ -94,7 +94,7 @@ describe('DiagnosticJournal', () => {
     expect(output).not.toContain('sk-abcdefghijklmnop')
     expect(output).not.toContain('session-secret')
     expect(output).not.toContain('user:pass')
-    expect(output).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz123456')
+    expect(output).not.toContain(('ghp_' + 'x'.repeat(32)))
   })
 
   it('writes critical events synchronously before process shutdown', async () => {

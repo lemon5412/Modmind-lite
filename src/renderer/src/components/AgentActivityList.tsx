@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock3, FilePlus2, FlaskConical, GitFork, Hammer, icons, Images, LoaderCircle, Pencil, ScanLine, Search, ShieldCheck, SquareTerminal, Wrench } from 'lucide-react'
+import { Box, Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock3, FilePlus2, FlaskConical, GitFork, Hammer, Images, Layers, LoaderCircle, Pencil, ScanLine, Search, Shapes, ShieldCheck, SquareTerminal, Sun, Wrench } from 'lucide-react'
 import { ReplyModelCard, ReplyModelDialog, type ReplyModelSelection } from './ReplyModels'
 import { PROVIDER_RETRY_WARNING_KEY } from '../../../shared/aiNotice'
 import type { WorkbenchTimelineItem } from '../workbenchTimeline'
@@ -10,12 +10,12 @@ import { splitSpecialistDetail } from '../workbenchNotices'
 import './agent-activity.css'
 
 const toolFamilies = [
-  { prefix: 'modmind_modpack_', icon: 'Layers', title: '处理整合包' },
-  { prefix: 'modmind_asset_', icon: 'Shapes', title: '处理模型素材' },
-  { prefix: 'modmind_blockbench_', icon: 'Box', title: '操作模型' },
-  { prefix: 'modmind_test_', icon: 'FlaskConical', title: '运行游戏测试' },
-  { prefix: 'modmind_image_', icon: 'Images', title: '处理图像' },
-  { prefix: 'modmind_shader_', icon: 'Sun', title: '处理光影' }
+  { prefix: 'modmind_modpack_', icon: Layers, title: '处理整合包' },
+  { prefix: 'modmind_asset_', icon: Shapes, title: '处理模型素材' },
+  { prefix: 'modmind_blockbench_', icon: Box, title: '操作模型' },
+  { prefix: 'modmind_test_', icon: FlaskConical, title: '运行游戏测试' },
+  { prefix: 'modmind_image_', icon: Images, title: '处理图像' },
+  { prefix: 'modmind_shader_', icon: Sun, title: '处理光影' }
 ] as const
 
 function toolFamily(tool?: string) {
@@ -38,7 +38,7 @@ function legacyActivityIcon(item: WorkbenchTimelineItem, title: string) {
   return item.kind === 'thinking' ? Brain : item.kind === 'tool' ? Wrench : Clock3
 }
 
-function activityIcon(item: WorkbenchTimelineItem, title = item.content.split('\n')[0]) {
+export function activityIcon(item: WorkbenchTimelineItem, title = item.content.split('\n')[0]) {
   const activity = item.activity
   if (!activity) return legacyActivityIcon(item, title)
   if (activity.kind === 'command') return SquareTerminal
@@ -50,7 +50,7 @@ function activityIcon(item: WorkbenchTimelineItem, title = item.content.split('\
   return /(?:图像|图片)/u.test(activity.title) ? Images : Wrench
 }
 
-function activityTitle(item: WorkbenchTimelineItem, legacyTitle: string, Icon = activityIcon(item, legacyTitle), family = toolFamily(item.activity?.tool)): string {
+export function activityTitle(item: WorkbenchTimelineItem, legacyTitle: string, Icon = activityIcon(item, legacyTitle), family = toolFamily(item.activity?.tool)): string {
   const running = item.status === 'running'
   if (family && item.activity) return /^调用 (?:mcp__modmind__)?modmind_\w+$/u.test(item.activity.title) ? family.title : item.activity.title
   if (Icon === SquareTerminal) return running ? '正在运行' : '运行命令'
@@ -66,7 +66,7 @@ function activityPercent(progress: NonNullable<WorkbenchTimelineItem['activity']
   return Math.max(0, Math.min(100, Math.round(progress.current / progress.total * 100)))
 }
 
-function ActivityRow({ item, normalize, onOpenFile }: { item: WorkbenchTimelineItem; normalize: (value: string) => string; onOpenFile?: (path: string) => void }) {
+export function ActivityRow({ item, normalize, onOpenFile }: { item: WorkbenchTimelineItem; normalize: (value: string) => string; onOpenFile?: (path: string) => void }) {
   const activity = item.activity
   const [expanded, setExpanded] = useState(false)
   const running = item.status === 'running'
@@ -75,7 +75,7 @@ function ActivityRow({ item, normalize, onOpenFile }: { item: WorkbenchTimelineI
   const [legacyTitle, ...legacyDetail] = content.split('\n')
   const actionIcon = activityIcon(item, legacyTitle)
   const family = toolFamily(activity?.tool)
-  const Icon = family ? icons[family.icon] : running ? LoaderCircle : actionIcon
+  const Icon = family ? family.icon : running ? LoaderCircle : actionIcon
   const title = activityTitle(item, legacyTitle, actionIcon, family)
   const outcome = activity?.status === 'cancelled' ? '已取消'
     : activity?.status === 'interrupted' ? '结果未确认'
@@ -201,7 +201,7 @@ function ActivitySteps({ items, preparation, humanizeActivity, onOpenFile }: Act
   const preparationFailed = preparation && items.at(-1)?.status === 'error'
   const family = toolFamily(current?.activity?.tool)
   const { title, Icon } = current
-    ? { title: activityTitle(current, current.content.split('\n')[0]), Icon: family ? icons[family.icon] : LoaderCircle }
+    ? { title: activityTitle(current, current.content.split('\n')[0]), Icon: family ? family.icon : LoaderCircle }
     : preparation ? { title: preparationFailed ? '项目工具连接失败' : '任务准备', Icon: preparationFailed ? CircleAlert : Wrench } : summary(items)
   const currentDetail = current?.activity?.detail || current?.activity?.command || current?.content.split('\n')[1] || '正在执行'
   const percent = activityPercent(current?.activity?.progress)

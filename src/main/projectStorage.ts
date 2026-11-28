@@ -57,10 +57,12 @@ export async function reserveProjectDirectory(parent: string, folder: string, so
   throw new Error('同名项目过多，请到 设置 → 通用 → 项目保存位置 更换')
 }
 
-export async function copyProjectDirectory(source: string, target: string, signal?: AbortSignal): Promise<void> {
+export async function copyProjectDirectory(source: string, target: string, signal?: AbortSignal, concurrency: 1 | 4 = 1): Promise<void> {
   // The destination root is reserved already. Some Electron Node versions
   // reject an existing destination even when copying a directory into it.
-  for (const name of await fs.readdir(source)) {
+  const entries = (await fs.readdir(source)).values()
+  let failed = false
+  async function copyEntry(name: string): Promise<void> {
     signal?.throwIfAborted()
     await fs.cp(path.join(source, name), path.join(target, name), {
       recursive: true, preserveTimestamps: true, force: false, errorOnExist: true, verbatimSymlinks: true,
@@ -76,6 +78,21 @@ export async function copyProjectDirectory(source: string, target: string, signa
       }
     })
   }
+  async function copyNext(): Promise<void> {
+    try {
+      while (!failed) {
+        const entry = entries.next()
+        if (entry.done) break
+        await copyEntry(entry.value)
+      }
+    } catch (error) {
+      failed = true
+      throw error
+    }
+  }
+  // Let in-flight writes finish before the caller removes a failed destination.
+  const results = await Promise.allSettled(Array.from({ length: concurrency }, copyNext))
+  for (const result of results) if (result.status === 'rejected') throw result.reason
 }
 
 /** Copy path-keyed application data that may not yet have a project-local replica. */

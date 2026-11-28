@@ -60,9 +60,9 @@ export default function InspirationWorkflowReply({ message, features, projectPat
       if (refreshed) setRecord(refreshed)
     } finally { setKnowledgeBusy(false) }
   }
-  if (!preview.protocol) return <><ReplyMarkdown className="agent-markdown" content={splitInspirationFollowups(displayText).content} onSource={onSource} />{message.isFinal && message.status === 'completed' && !busy ? <button className="message-action" type="button" onClick={() => onCollect(splitInspirationFollowups(displayText).content)}>收藏方案</button> : null}</>
+  if (!preview.protocol) return <><ReplyMarkdown webCards className="agent-markdown" content={splitInspirationFollowups(displayText).content} onSource={onSource} />{message.isFinal && message.status === 'completed' && !busy ? <button className="message-action" type="button" onClick={() => onCollect(splitInspirationFollowups(displayText).content)}>收藏方案</button> : null}</>
   return <>
-    {preview.reply ? <ReplyMarkdown className="agent-markdown" content={preview.reply} onSource={onSource} /> : null}
+    {preview.reply ? <ReplyMarkdown webCards className="agent-markdown" content={preview.reply} onSource={onSource} /> : null}
     {preview.promptText || message.promptEdit !== undefined ? <section className="inspiration-prompt-artifact" aria-label="提示词">
       <header><strong>提示词</strong></header>
       {editing ? <textarea aria-label="编辑提示词" maxLength={20000} value={promptDraft} onChange={event => onPromptDraftChange(event.target.value)} />

@@ -10,14 +10,18 @@ describe('workbench feature selection', () => {
     expect(workbenchFeatureUnavailable('imageGeneration')).toContain('不要重试')
   })
   it('requires explicit booleans when normalizing an existing selection', () => {
-    expect(normalizeWorkbenchFeatures({ renderedTesting: 'true', headlessTesting: true, modeling: 1 })).toEqual({ renderedTesting: false, headlessTesting: true, imageGeneration: false, modeling: false })
-    expect(Object.values(normalizeWorkbenchFeatures(null))).toEqual([false, false, false, false])
+    expect(normalizeWorkbenchFeatures({ renderedTesting: 'true', headlessTesting: true, modeling: 1 })).toEqual({ renderedTesting: false, headlessTesting: true, imageGeneration: false, modeling: false, subagents: false })
+    expect(Object.values(normalizeWorkbenchFeatures(null))).toEqual([false, false, false, false, false])
   })
 
-  it('starts with every box checked and preserves explicit unchecked preferences', () => {
-    expect(Object.values(readWorkbenchFeatureSelection(null))).toEqual([true, true, true, true])
-    expect(Object.values(readWorkbenchFeatureSelection('invalid json'))).toEqual([true, true, true, true])
-    expect(readWorkbenchFeatureSelection('{"headlessTesting":false,"renderedTesting":true,"imageGeneration":true,"modeling":true}')).toEqual({ headlessTesting: false, renderedTesting: true, imageGeneration: true, modeling: true })
+  it('keeps delegation opt-in, including when loading preferences from older versions', () => {
+    expect(Object.values(readWorkbenchFeatureSelection(null))).toEqual([true, true, true, true, false])
+    expect(Object.values(readWorkbenchFeatureSelection('invalid json'))).toEqual([true, true, true, true, false])
+    expect(readWorkbenchFeatureSelection('{"headlessTesting":false,"renderedTesting":true,"imageGeneration":true,"modeling":true}')).toEqual({ headlessTesting: false, renderedTesting: true, imageGeneration: true, modeling: true, subagents: false })
+    for (const action of ['workflow_delegate', 'modpack_delegate_module', 'modpack_module_task']) {
+      expect(disabledWorkbenchFeature(normalizeWorkbenchFeatures({ imageGeneration: true }), action)).toBe('subagents')
+      expect(disabledWorkbenchFeature(normalizeWorkbenchFeatures({ subagents: true }), action)).toBeUndefined()
+    }
   })
 
   it('retains builds and cleanup while preventing alternate test entry points', () => {

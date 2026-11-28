@@ -1,0 +1,17 @@
+.local-game-shell { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; min-width: 0; }
+.local-game-content { flex: 1; min-height: 0; overflow: auto; }
+.local-game-content[hidden] { display: none; }
+.local-game-panel { overflow: auto; padding: 24px clamp(16px, 4vw, 48px); color: var(--theme-text); }
+.local-game-panel header, .local-game-panel button, .local-game-actions { display: flex; align-items: center; gap: 8px; }
+.local-game-panel h2, .local-game-panel p { margin: 0; }
+.local-game-panel h2 { font-size: 17px; }
+.local-game-panel p, .local-game-panel small { display: block; margin-top: 6px; color: var(--theme-muted); overflow-wrap: anywhere; }
+.local-game-panel fieldset { display: grid; gap: 10px; margin: 18px 0; max-width: 640px; padding: 14px 16px; border: 1px solid var(--theme-line); border-radius: 10px; }
+.local-game-panel legend { padding: 0 5px; font-weight: 600; }
+.local-game-panel label { display: grid; gap: 5px; font-size: 12px; }
+.local-game-panel select, .local-game-panel button { border: 1px solid var(--theme-line); background: var(--theme-panel); color: inherit; border-radius: 6px; padding: 7px 10px; }
+.local-game-panel button { width: fit-content; cursor: pointer; }
+.local-game-actions { flex-wrap: wrap; gap: 8px; }
+.local-game-panel button.primary { background: var(--theme-accent); color: white; }
+.local-game-panel button:disabled { opacity: .55; cursor: default; }
+.local-game-panel p.local-game-error { color: var(--theme-danger, #b12c2c); }

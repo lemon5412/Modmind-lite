@@ -1,3 +1,4 @@
+import { parseDetachedChat } from '../shared/detachedChat'
 import { WorkbenchInbox } from './workbenchInbox'
 import { formatAiAttachmentContext } from '../shared/attachmentPrompt'
 import type { WorkbenchQueuedTurn } from '../shared/types'
@@ -19,7 +20,8 @@ import { verifiedDiagnosticWrite } from './diagnosticFiles'
 import { osCrashEvidence } from './osCrashEvidence'
 import { DiagnosticAttachments, diagnosticExportOptions, exportRecoveryDiagnostics, collectDiagnosticArchive } from './diagnosticDelivery'
 import type { DiagnosticExportOptions } from '../shared/diagnostics'
-import { crashReporter } from 'electron'
+import { crashReporter, net } from 'electron'
+import { checkLiteRelease } from './liteReleaseCheck'
 import { pluginDiagnosticSnapshot } from './pluginBridgeIntegration'
 import { deleteSnapshotSelection, snapshotListPage } from './snapshotBatchDelete'
 import type { SnapshotBatchDeleteResult } from '../shared/types'
@@ -29,7 +31,7 @@ import { configureDeveloperHost } from './developer/hostRuntime'
 import { featureDevelopment, packagedFeatureDirectory } from './featureDevelopmentEnvironment'
 import { FeatureDevelopmentLoader } from './featureDevelopment'
 import { is,optimizer } from '@electron-toolkit/utils'
-import { app,BrowserWindow,dialog,ipcMain,Menu,nativeImage,Notification,protocol,safeStorage,screen,shell,Tray } from 'electron'
+import { app,BrowserWindow,clipboard,dialog,ipcMain,Menu,nativeImage,Notification,protocol,safeStorage,screen,shell,Tray } from 'electron'
 import extractZip from './safeExtractZip'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { execFile } from 'node:child_process'
@@ -44,6 +46,8 @@ import { registerCommunityIpc, archiveCommunityArtifact } from './communityIpc'
 import { BUILTIN_FEATURE_CATALOG as reservedCommunityFeatures } from '../shared/featurePluginCatalog'
 import { type BlockbenchBridge } from '../../feature-plugins/model-studio/src/main/blockbenchBridge'
 import { normalizeAgentApprovalMode } from '../shared/agentApproval'
+import { liteEdition } from '../shared/edition'
+import { syncLiteTaskbarShortcut } from './liteTaskbarShortcut'
 import { scopedFilePath } from './scopedFilePath'
 import { InspirationWorkflowStore, type InspirationWorkflowIdentity } from './inspirationWorkflowStore'
 import { inspirationWorkflowInstruction, parseInspirationWorkflow } from '../shared/inspirationWorkflow'
@@ -52,9 +56,14 @@ import type { AiAttachmentSource } from '../shared/aiAttachments'
 import { normalizeAppearance } from '../shared/appTheme'
 import { mergeAgentSettingsPatch, type AgentSettingsPatch } from '../shared/agentSettingsPatch'
 import { workflowPreferences, WORKBENCH_TIERS, type WorkbenchTier } from '../shared/smartWorkflow'
-import { allowedWorkflowSkills, managedWorkbenchSelection, planWorkbenchTurn, workbenchDelegation, repeatedSemanticFailure, requestsEditableDraft, continuesModpackInstall, isModpackInstallRequest, MODPACK_INSTALL_GUIDANCE, SMART_WORKFLOW_GUIDANCE, WORKBENCH_COORDINATOR_GUIDANCE, workflowRequestText } from './smartWorkflow'
-import { WorkbenchSpecialists, specialistFile, inspectModelDraft, type ModelDraftInspection, findSpecialistSession, MODPACK_PREPARATION_KEY, modpackResearchActions } from './workbenchSpecialists'
+import { allowedWorkflowSkills, managedWorkbenchSelection, planWorkbenchTurn, workbenchDelegation, repeatedSemanticFailure, requestsEditableDraft, continuesModpackInstall, isModpackInstallRequest, MODPACK_INSTALL_GUIDANCE, workflowRequestText } from './smartWorkflow'
+import { SpecialistImages, imageSpecialistTool } from './specialistImages'
+import { registerLocalLauncherIpc } from './localLauncherIpc'
+import { builtTexturePreviews, finalTextureReply } from './textureEvidence'
+import { WorkbenchSpecialists, specialistFile, inspectModelDraft, type ModelDraftInspection, findSpecialistSession, prepareSpecialistJournals, MODPACK_PREPARATION_KEY, modpackResearchActions } from './workbenchSpecialists'
 import { writeSettingsFile } from './settingsFile'
+import { buildAdoptionInventory, includeAdoptionHistory, inventoryIsCurrent, copyAdoptionInventory, type AdoptionInventory } from './adoptionInventory'
+import type { AdoptionProgress } from '../shared/types'
 import { copyProjectDirectory, defaultProjectDirectory, readProjectDirectory, reserveProjectDirectory, saveProjectDirectory, type ProjectDataEndpoint } from './projectStorage'
 import { projectIdentityMatch, projectLibraryRows, readRecentProjectRecords, relocateProjectRecord, rememberProjectRecord, trimRecentProjectRecords, type RecentProjectRecord } from './recentProjectRecords'
 import { exportProjectBackup, extractProjectBackup, findProjectPathReferences } from './projectBackup'
@@ -69,6 +78,8 @@ import { requestAiName } from './aiNaming'
 import { importBackgroundMedia,pruneSavedBackgroundMedia,serveBackgroundMedia } from './appearanceMedia'
 import { installApplicationMenu } from './applicationMenu'
 import { BuildRuntimeManager,detectInstalledJavaHomes,probeJavaHomeInfo } from './buildRuntime'
+import { validProjectFile, type ProjectFileTarget } from '../shared/projectFileLinks'
+import { buildArtifactList, resolveBuildArtifact } from './buildArtifactLinks'
 import { currentVerification } from './creationBuildEvidence'
 import { captureCreationRequest } from './creationEvidence'
 import { CreationFeedbackService } from './creationFeedbackService'
@@ -225,7 +236,7 @@ import { aiConversationIdForSession,aiRecoveryMatchesSessionScope,aiRecoverySess
 import type { BlockbenchCaptureRequest } from '../shared/blockbench'
 import { draftProjectContext } from '../shared/draftProject'
 import { inspirationFeaturePrompt,normalizeInspirationFeatures } from '../shared/inspirationFeatures'
-import { normalizeWorkbenchFeatures,type WorkbenchFeatures } from '../shared/workbenchFeatures'
+import { DEFAULT_WORKBENCH_FEATURES, normalizeWorkbenchFeatures,type WorkbenchFeatures } from '../shared/workbenchFeatures'
 import { usesInspirationWorkflow,WORKBENCH_REQUEST_GUIDANCE } from '../shared/workbenchFlow'
 import {
 listManagedFiles,
@@ -518,6 +529,7 @@ let quitRequested = false
 let closeRequestInFlight = false
 let resolveCloseChoice: ((choice: { behavior: 'tray' | 'quit' | 'cancel'; remember: boolean }) => void) | null = null
 let appUpdateService: AppUpdateService | null = null
+let liteReleaseRequest: Promise<AppVersionCheckResult> | null = null
 let appChangelogService: AppChangelogService | null = null
 let currentProject: ProjectInfo | null = null
 const aiProjectContext = new AsyncLocalStorage<ProjectInfo>()
@@ -798,7 +810,7 @@ function requireModProviderRegistry(): ModProviderRegistry {
 }
 
 if (!hasSingleInstanceLock && !diagnosticRecoveryTarget) app.quit()
-else if (!diagnosticRecoveryTarget && !app.getVersion().endsWith('-plugintest')) {
+else if (!liteEdition && !diagnosticRecoveryTarget && !app.getVersion().endsWith('-plugintest')) {
   if (process.defaultApp && process.argv[1]) app.setAsDefaultProtocolClient('mcdev', process.execPath, [path.resolve(process.argv[1])])
   else app.setAsDefaultProtocolClient('mcdev')
   // The site redirects account login to this scheme for every installation.
@@ -1472,7 +1484,7 @@ function disconnectedDeviceState(message?: string): DeviceConnectionState {
 }
 
 async function checkForAppUpdates(): Promise<AppVersionCheckResult> {
-  if (app.getVersion().endsWith('-plugintest')) return { currentVersion: app.getVersion(), latestVersion: app.getVersion(), updateAvailable: false, currentChannel: 'beta', targetChannel: 'beta' }
+  if (liteEdition || app.getVersion().endsWith('-plugintest')) return { currentVersion: app.getVersion(), latestVersion: app.getVersion(), updateAvailable: false, currentChannel: 'beta', targetChannel: 'beta' }
   return checkPublishedAppVersion(app.getVersion(), { offerStable20: true })
 }
 
@@ -1548,6 +1560,28 @@ async function removeCurrentDeviceCredentials(credentials: DeviceCredentials): P
   })
 }
 
+let observedWallet: { site: string; username: string; cents: string; time: number } | undefined
+const pendingWalletReads = new Set<string>()
+
+async function observeWallet(target: NonNullable<ReturnType<typeof quotaChargeTarget>>, usage: DeviceUsage) {
+  const credentials = await readDeviceCredentials()
+  if (!credentials || quotaChargeTarget(credentials, target.apiKey)?.scope !== target.scope || !/^\d+$/.test(usage.balanceCents)) return
+  const time = Date.parse(usage.checkedAt)
+  const previous = observedWallet
+  const sameOwner = previous?.site === credentials.siteUrl && previous.username === credentials.username
+  if (!Number.isFinite(time) || sameOwner && previous.time > time) return
+  observedWallet = { site: credentials.siteUrl, username: credentials.username, cents: usage.balanceCents, time }
+  if (!sameOwner || previous.cents !== usage.balanceCents) await updateDeviceState(publicDeviceState(credentials))
+}
+
+async function refreshWalletAfterTurn(runtimeKey?: string) {
+  const target = quotaChargeTarget(await readDeviceCredentials(), runtimeKey)
+  if (!target || pendingWalletReads.has(target.scope)) return
+  pendingWalletReads.add(target.scope)
+  try { await observeWallet(target, await queryDeviceUsage(target.siteUrl, target.apiKey, AbortSignal.timeout(10_000))) }
+  finally { pendingWalletReads.delete(target.scope) }
+}
+
 function publicDeviceState(credentials: DeviceCredentials): DeviceConnectionState {
   if (credentials.provider === 'custom') return {
     status: 'connected', configured: true, siteUrl: credentials.siteUrl,
@@ -1564,6 +1598,8 @@ function publicDeviceState(credentials: DeviceCredentials): DeviceConnectionStat
     account: credentials.sync?.defaults?.account ?? credentials.sync?.defaultAccount ?? credentials.account,
     billing: isFreeDeviceAccount(credentials) ? 'free' : 'quota',
     balanceCents: credentials.usage?.balanceCents ?? credentials.balanceCents,
+    walletBalanceCents: observedWallet?.site === credentials.siteUrl && observedWallet.username === credentials.username &&
+      (isFreeDeviceAccount(credentials) || !credentials.usage || observedWallet.time >= Date.parse(credentials.usage.checkedAt)) ? observedWallet.cents : undefined,
     keyStatus: credentials.usage?.keyStatus ?? 'ACTIVE',
     frozenReason: credentials.usage?.frozenReason ?? null,
     checkedAt: credentials.usage?.checkedAt
@@ -2042,6 +2078,7 @@ function scheduleSnapshotStorageMaintenance(project: ProjectInfo): void {
 }
 
 function emitProjectChanged(): void {
+  if (currentProject) void Promise.all([workbenchDataStore.prepareProjectJournals(currentProject.path), prepareSpecialistJournals(currentProject.path)]).catch(error => console.warn('整理工作日志失败', error))
   void featurePluginService?.projectChanged(currentProject?.path ?? null).catch(error => diagnosticJournal.record({ subsystem: 'feature-plugins', operation: 'project-change', phase: 'error', message: 'Plugin project lifecycle failed', error }))
   diagnosticJournal.record({
     subsystem: 'project',
@@ -2573,6 +2610,7 @@ function applicationUserModelId(): string {
   // electron.exe's identity and stray cache entries; the executable path is what Electron itself
   // recommends before packaging.
   if (!app.isPackaged) return process.execPath
+  if (liteEdition) return 'dev.modmind.desktop.lite'
   if (app.getVersion().endsWith('-plugintest')) return 'dev.modmind.desktop.plugintest'
   return 'dev.modmind.desktop'
 }
@@ -2584,10 +2622,10 @@ function setApplicationWindowIdentity(window: BrowserWindow): void {
   // Windows taskbar groups use relaunch metadata, independently of WM_SETICON.
   window.setAppDetails({
     appId: applicationUserModelId(),
-    appIconPath: iconPath,
+    appIconPath: liteEdition && app.isPackaged ? process.execPath : iconPath,
     appIconIndex: 0,
     relaunchCommand: app.isPackaged ? `"${process.execPath}"` : `"${process.execPath}" "${app.getAppPath()}"`,
-    relaunchDisplayName: app.isPackaged ? 'ModMind' : 'ModMind (开发)'
+    relaunchDisplayName: app.isPackaged ? (liteEdition ? 'ModMind 极速版' : 'ModMind') : 'ModMind (开发)'
   })
 }
 
@@ -2698,15 +2736,16 @@ async function handleWindowClose(): Promise<void> {
   }
 }
 
-function loadDetachedRenderer(window: BrowserWindow, target: DetachedWindowTarget): void {
+function loadDetachedRenderer(window: BrowserWindow, target: DetachedWindowTarget, title: string): void {
   if (is.dev && process.env.ELECTRON_RENDERER_URL) {
     const url = new URL(process.env.ELECTRON_RENDERER_URL)
     url.searchParams.set('detached', '1')
     url.searchParams.set('view', target)
+    if (parseDetachedChat(target)) url.searchParams.set('chatTitle', title)
     void window.loadURL(url.toString())
     return
   }
-  void window.loadFile(path.join(__dirname, '../renderer/index.html'), { query: { detached: '1', view: target } })
+  void window.loadFile(path.join(__dirname, '../renderer/index.html'), { query: { detached: '1', view: target, ...(parseDetachedChat(target) ? {chatTitle:title} : {}) } })
 }
 
 function pluginOverlayWindowState(pluginId: string): PluginOverlayWindowState {
@@ -2893,7 +2932,7 @@ function createDetachedWindow(target: DetachedWindowTarget, rawTitle: string): B
     if (!isMainFrame || errorCode === -3) return
     diagnosticJournal.record({ subsystem: 'renderer', operation: 'detached-load', phase: 'error', level: 'error', message: errorDescription, data: { target, errorCode, validatedURL } })
   })
-  loadDetachedRenderer(window, target)
+  loadDetachedRenderer(window, target, title)
   return window
 }
 
@@ -2943,6 +2982,16 @@ function createWindow(): void {
   if (process.platform !== 'darwin') mainWindow.setMenuBarVisibility(false)
   setApplicationWindowIdentity(mainWindow)
   recoverRenderer(mainWindow)
+  if (liteEdition) {
+    const window = mainWindow
+    window.on('enter-full-screen', () => window.webContents.send('window:fullScreenChanged', true))
+    window.on('leave-full-screen', () => window.webContents.send('window:fullScreenChanged', false))
+    window.webContents.on('before-input-event', (event, input) => {
+      if (input.key !== 'F11' || input.control || input.alt || input.meta || input.shift) return
+      event.preventDefault()
+      if (input.type === 'keyDown' && !input.isAutoRepeat) window.setFullScreen(!window.isFullScreen())
+    })
+  }
 
   mainWindow.on('ready-to-show', () => { if (!offscreenQa) mainWindow?.show() })
   mainWindow.on('unresponsive', () => {
@@ -3404,25 +3453,106 @@ async function scanExternalFiles(root: string, modpack = false): Promise<string[
 }
 
 const studioInspectionCache = new AsyncLocalStorage<Map<string, ReturnType<typeof analyzeExistingProject>>>()
-async function inspectBuiltinStudio(kind: string, sourcePath: string): Promise<ExistingProjectAnalysis | null> {
+function readStudioAnalysis(sourcePath: string): ReturnType<typeof analyzeExistingProject> {
   const cache = studioInspectionCache.getStore()
-  let pending = cache?.get(sourcePath)
-  if (!pending) { pending = analyzeExistingProject(sourcePath); cache?.set(sourcePath, pending) }
-  const { analysis } = await pending
+  const key = path.resolve(sourcePath)
+  let pending = cache?.get(key)
+  if (!pending) { pending = analyzeExistingProject(key); cache?.set(key, pending) }
+  return pending
+}
+async function inspectBuiltinStudio(kind: string, sourcePath: string): Promise<ExistingProjectAnalysis | null> {
+  const { analysis } = await readStudioAnalysis(sourcePath)
   return (analysis.inferred.kind ?? 'mod') === kind ? analysis : null
 }
 async function inspectStudioSource(sourcePath: string): Promise<ExistingProjectAnalysis> {
+  if (studioInspectionCache.getStore()) return studios().inspectExisting(sourcePath)
   return studioInspectionCache.run(new Map(), () => studios().inspectExisting(sourcePath))
 }
+type InspectionCache = Map<string, ReturnType<typeof analyzeExistingProject>>
+type CopyPreview = { analysis: ExistingProjectAnalysis; inventory: AdoptionInventory; cache: InspectionCache; created: number; pluginId: string }
+type DesktopAdoption = {
+  inventory?: AdoptionInventory
+  analysis?: ExistingProjectAnalysis
+  controller: AbortController
+  report: (phase: AdoptionProgress['phase'], counts?: Omit<AdoptionProgress, 'phase' | 'id'>) => void
+  finishing: boolean
+  destination?: string
+}
+const copyPreviews = new Map<number, CopyPreview>()
+const copyJobs = new Map<number, {id:string; job:DesktopAdoption}>()
+const desktopAdoption = new AsyncLocalStorage<DesktopAdoption>()
 const studioAdoptionBackground = new AsyncLocalStorage<boolean>()
+
+async function inspectDesktopSource(senderId: number, source: string, signal?: AbortSignal) {
+  copyPreviews.delete(senderId)
+  const cache: InspectionCache = new Map()
+  const analysis = await studioInspectionCache.run(cache, () => inspectStudioSource(source))
+  if (analysis.kind !== 'complete' || !analysis.studio?.available) return analysis
+  signal?.throwIfAborted()
+  const inventory = await buildAdoptionInventory(analysis.sourcePath, signal)
+  copyPreviews.set(senderId, {analysis, inventory, cache, created:Date.now(), pluginId:analysis.studio.pluginId})
+  return {...analysis, copyPreview:{files:inventory.files.length, bytes:inventory.bytes, skipped:inventory.skipped}}
+}
+
+async function adoptDesktopCopy(sender: Electron.WebContents, input: ExistingProjectAdoptInput) {
+  if (!input.adoptionId || !['light','full'].includes(input.copyMode ?? '')) throw new Error('接管请求无效')
+  if (copyJobs.has(sender.id)) throw new Error('当前已有接管任务')
+  const id = input.adoptionId
+  const controller = new AbortController()
+  const job: DesktopAdoption = {controller, finishing:false, report(phase, counts) {
+    if (!sender.isDestroyed()) sender.send('project:adoptionProgress', {id, phase, ...counts})
+  }}
+  const onClosed = () => { if (!job.finishing) controller.abort() }
+  sender.once('destroyed', onClosed)
+  copyJobs.set(sender.id, {id, job})
+  try {
+    job.report('checking')
+    const root = await fs.realpath(input.sourcePath)
+    let cached = copyPreviews.get(sender.id)
+    const usable = cached && root === cached.inventory.root && Date.now() - cached.created < 15 * 60_000 &&
+      featurePluginService.list().some(record => record.id === cached!.pluginId && featurePluginService.enabled(record.id)) &&
+      await inventoryIsCurrent(cached.inventory, controller.signal)
+    if (!usable || !cached) {
+      job.report('scanning')
+      await inspectDesktopSource(sender.id, root, controller.signal)
+      cached = copyPreviews.get(sender.id)
+      if (!cached) throw new Error('项目类型已变化，请重新选择项目')
+    }
+    controller.signal.throwIfAborted()
+    job.analysis = cached.analysis
+    if (input.copyMode === 'full' && cached.inventory.skipped.length) job.report('scanning')
+    job.inventory = input.copyMode === 'full' ? await includeAdoptionHistory(cached.inventory, controller.signal) : cached.inventory
+    controller.signal.throwIfAborted()
+    const {adoptionId: _id, copyMode: _mode, ...settings} = input
+    const project = await desktopAdoption.run(job, () => studioInspectionCache.run(cached.cache, () => adoptStudioProject(settings)))
+    if (project) copyPreviews.delete(sender.id)
+    return project
+  } catch (error) {
+    if (job.destination) await fs.rm(job.destination, {recursive:true, force:true})
+    if (controller.signal.aborted) throw new Error('已取消接管')
+    throw error
+  } finally {
+    sender.removeListener('destroyed', onClosed)
+    copyJobs.delete(sender.id)
+  }
+}
 async function prepareAdoptedProject<T>(source: string, folder: string, copy: boolean, prepare: (destination: string) => Promise<T>): Promise<T> {
   if (studioAdoptionBackground.getStore()) return prepare(source)
   const destination = await allocateProjectDirectory(folder, source)
   try {
-    if (copy) await copyProjectDirectory(source, destination)
+    const job = desktopAdoption.getStore()
+    if (job) {
+      if (!copy || !job.inventory || path.relative(job.inventory.root, await fs.realpath(source)) !== '') throw new Error('接管目录已变化，请重新选择项目')
+      job.destination = destination
+      const signal = job.controller.signal
+      await copyAdoptionInventory(job.inventory, destination, signal, counts => job.report('copying', counts))
+      signal.throwIfAborted()
+      job.finishing = true
+      job.report('finishing')
+    } else if (copy) await copyProjectDirectory(source, destination, undefined, liteEdition ? 4 : 1)
     return await prepare(destination)
   } catch (error) {
-    await fs.rm(destination, { recursive: true, force: true }).catch(() => undefined)
+    if (desktopAdoption.getStore()?.destination !== destination) await fs.rm(destination, { recursive: true, force: true }).catch(() => undefined)
     throw error
   }
 }
@@ -3433,6 +3563,8 @@ async function isExtractedProjectSource(sourcePath: string): Promise<boolean> {
   return !relative.startsWith('..') && !path.isAbsolute(relative) && relative.split(path.sep)[0].startsWith('modmind-import-')
 }
 async function adoptStudioProject(input: ExistingProjectAdoptInput): Promise<ProjectInfo | null> {
+  if (liteEdition && !studioInspectionCache.getStore())
+    return studioInspectionCache.run(new Map(), () => adoptStudioProject(input))
   if (!studioAdoptionBackground.getStore()) assertProjectSwitchAllowed()
   if (!input || typeof input.sourcePath !== 'string') throw new Error('接管参数无效')
   const sourcePath = await fs.realpath(input.sourcePath)
@@ -3451,7 +3583,7 @@ async function adoptStudioProject(input: ExistingProjectAdoptInput): Promise<Pro
     return converted
   }
   if (await readProjectInfo(sourcePath)) throw new Error('此目录已是 ModMind 项目，请直接打开')
-  const analysis = await inspectStudioSource(sourcePath)
+  const analysis = desktopAdoption.getStore()?.analysis ?? await inspectStudioSource(sourcePath)
   if (analysis.modpack?.blockedReason) throw new Error(analysis.modpack.blockedReason)
   const selected = studios().select({ ...input, studioId: input.studioId ?? analysis.inferred.studioId, kind: input.kind ?? analysis.inferred.kind })
   const name = validateProjectNameInput(input.name)
@@ -3487,7 +3619,7 @@ async function adoptBuiltinStudio(input: ExistingProjectAdoptInput): Promise<Pro
   if (!studioAdoptionBackground.getStore()) assertProjectSwitchAllowed()
   if (!input || typeof input.sourcePath !== 'string') throw new Error('导入参数无效')
   if (!isJavaLoader(input.loader) && !isServerPluginPlatform(input.loader)) throw new Error('现有项目识别支持 Java 模组和服务端插件工程')
-  const { analysis, files } = await analyzeExistingProject(input.sourcePath)
+  const { analysis, files } = await readStudioAnalysis(input.sourcePath)
   const name = validateProjectNameInput(input.name)
   const namespace = slugify(input.namespace)
   const minecraftVersion = input.minecraftVersion.trim()
@@ -3956,7 +4088,7 @@ async function copyImportedReferences(sourceRoot: string, destinationRoot: strin
   return copied
 }
 
-async function listDirectory(root: string, relative = '', excludeToolData = false): Promise<FileNode[]> {
+async function listDirectory(root: string, relative = '', excludeToolData = false, recursive = true): Promise<FileNode[]> {
   const absolute = path.join(root, relative)
   const entries = await fs.readdir(absolute, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
     // Atomic conversation writes remove transient directories while the file tree is refreshing.
@@ -3976,7 +4108,7 @@ async function listDirectory(root: string, relative = '', excludeToolData = fals
     if (ignoredDirectories.has(entry.name) || (isToolDataDirectory(relative) && entry.name === 'snapshots')) continue
     const childPath = path.posix.join(relative.replaceAll('\\', '/'), entry.name)
     if (entry.isDirectory()) {
-      nodes.push({ name: entry.name, path: childPath, type: 'directory', children: await listDirectory(root, childPath, excludeToolData) })
+      nodes.push({ name: entry.name, path: childPath, type: 'directory', children: recursive ? await listDirectory(root, childPath, excludeToolData) : undefined })
     } else {
       nodes.push({ name: entry.name, path: childPath, type: 'file' })
     }
@@ -4521,7 +4653,7 @@ async function readRecentRecords(discover = true): Promise<RecentProjectRecord[]
     stored = JSON.parse(await fs.readFile(recentProjectsFile(), 'utf8')) as unknown
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      if (!discover) return []
+      if (!discover || liteEdition) return []
       return recentProjectDiscovery ??= discoverExistingProjects().then(async projects => {
         const records = projects.map(project => rememberProjectRecord(project))
         await writeRecentProjects(records)
@@ -7671,8 +7803,11 @@ async function runExternalCodingAgent(
   const liveSelection = run?.liveSelection ?? new LiveAiSelection()
   const savedSettings = await awaitWithAbort(readSettings(), signal, 'Agent 任务已停止')
   const preferences = { ...(recovery?.workflowPreferences ?? workflowPreferences(savedSettings)), smartWorkflow: savedSettings.smartWorkflow !== false }
-  const smart = surface === 'workspace' && !isInspiration && preferences.smartWorkflow
-  const currentWorkflowSkills = () => smart ? allowedWorkflowSkills(workbenchSkillNames(project, featurePluginService.enabled('image-studio')) ?? [], beginnerAgent ? undefined : context.workbenchFeatures ?? recovery?.workbenchFeatures) : []
+  const selectedFeatures = context.workbenchFeatures ?? recovery?.workbenchFeatures
+  const workbenchFeatures = surface === 'workspace' && !isInspiration ? normalizeWorkbenchFeatures(selectedFeatures ?? DEFAULT_WORKBENCH_FEATURES) : undefined
+  const useSubagents = workbenchFeatures?.subagents === true
+  const smart = surface === 'workspace' && !isInspiration && (useSubagents || preferences.smartWorkflow)
+  const currentWorkflowSkills = () => smart ? allowedWorkflowSkills(workbenchSkillNames(project, featurePluginService.enabled('image-studio')) ?? [], workbenchFeatures) : []
   const allowedSkills = currentWorkflowSkills()
   const creation = new CreationFeedbackService(project)
   const latestRequest = workflowRequestText(typeof context.routingRequest === 'string' ? context.routingRequest : recovery?.workflowRoutingRequest ?? prompt).slice(0, 16000)
@@ -7680,7 +7815,6 @@ async function runExternalCodingAgent(
     ? await creation.pendingModpackInstall(context.conversationId, context.turnId) : undefined
   const routingRequest = pendingInstall || latestRequest
   let plan = planWorkbenchTurn(routingRequest, project, allowedSkills)
-  let delegation: ReturnType<typeof workbenchDelegation> = smart ? workbenchDelegation(routingRequest, project, allowedSkills) : { coordinator: false, requiredSkills: [], lightSkills: [] }
   const firstModelDraft = smart && requestsEditableDraft(routingRequest)
   let initialSelection = normalizeAiModelSelection(context.modelSelection ?? (recovery?.backend === backend ? recovery.modelSelection : undefined) ?? initialCredentials?.sync?.bindings?.[surface])
   const managed = surface === 'workspace' && !context.modelSelection && preferences.workbenchModelMode === 'managed' && initialCredentials?.sync && (initialSelection?.billing ?? (isFreeDeviceAccount(initialCredentials) ? 'free' : 'quota')) === 'quota' && !recovery
@@ -7703,8 +7837,6 @@ async function runExternalCodingAgent(
   }
   if (autoModel) diagnosticJournal.record({ subsystem: 'ai', operation: 'workbench-model-route', phase: 'prepared', message: '工作台自动选模已通过线路预检', data: { runId: context.runId, tier: preferences.workbenchTier, model: managed.selection.model, account: managed.selection.account, group: managed.managedRoute.group } })
   if (initialCredentials?.sync && run) run.quotaAccount = modelSelection?.account ?? (await readBeginnerAiPreferences()).account ?? initialCredentials.sync.defaultAccount
-  const selectedFeatures = beginnerAgent ? undefined : context.workbenchFeatures ?? recovery?.workbenchFeatures
-  const workbenchFeatures = selectedFeatures === undefined ? undefined : normalizeWorkbenchFeatures(selectedFeatures)
   if (project.draft && !isInspiration && !beginnerAgent) throw new Error('当前项目仅用于对话，请先补齐版本和平台信息，再开始制作')
   const recoveryBackend = recovery?.backend
   const backendChanged = Boolean(recoveryBackend && recoveryBackend !== backend)
@@ -8016,14 +8148,23 @@ async function runExternalCodingAgent(
     beforeRun: async module => { await creation.target(creationTaskId, module.path) },
     onActivity: text => sendCodingProgress(pipelineEvent('writing', '自制模组工作台正在处理委派', text, 'running'))
   }), {
-    restore: activeTask.moduleTasks,
+    restore: useSubagents ? activeTask.moduleTasks : undefined,
     onChange: async tasks => { activeTask.moduleTasks = tasks; await writeTask() }
   })
   const turnAdapterRoutes = new Set<string>()
   let specialists: WorkbenchSpecialists | undefined
+  let waitingForSpecialists = false
+  let textureIssues: string[] = []
+  let builtTextures: Awaited<ReturnType<typeof builtTexturePreviews>> = []
   const testOwnerSignal = signal
   const buildTasks = new ManagedBuildTasks(signal, async buildSignal => {
-    await specialists?.settle()
+    builtTextures = []
+    builtTextures = []
+    textureIssues = []
+    waitingForSpecialists = Boolean(specialists?.pendingStages().length)
+    try { if (specialists) await awaitWithAbort(specialists.settle(), buildSignal) }
+    finally { waitingForSpecialists = false }
+    throwIfAborted(buildSignal)
     moduleTasks.assertCollected()
     buildCount += 1
     activeTask.state.buildCount = buildCount
@@ -8038,13 +8179,24 @@ async function runExternalCodingAgent(
     lastBuildHashes = await managedCodingHashes(project)
     activeTask.state.lastBuildSucceeded = buildUsed
     await writeTask()
-    return { success: true, artifact }
-  }, () => ({ ...requireMinecraftRuntime().buildRecoveryState(), buildDiagnostics: gradleDiagnosticState(project.path) }))
+    const changedTextures = [...lastBuildHashes].filter(([file, digest]) =>
+      /(?:^|\/)resources\/assets\/[\w.-]+\/textures\/[\w./-]+\.png$/i.test(file) && before.get(file) !== digest
+    ).map(([file]) => file)
+    for (const file of new Set([...(specialists?.finalTextures() ?? []), ...changedTextures])) {
+      try { builtTextures.push(...await builtTexturePreviews(project.path, artifact.path, [file])) }
+      catch (error) { textureIssues.push(file + '：' + (error instanceof Error ? error.message : String(error))) }
+    }
+    return { success: true, artifact, ...(textureIssues.length ? { textureIssues } : {}), ...(builtTextures.length ? { textures: builtTextures, instruction: '最终答复展示 textures[].preview，尺寸和透明像素数取自成品 JAR。' } : {}) }
+  }, () => waitingForSpecialists ? { phase: 'waiting-for-specialists', message: '构建正在等待专员完成交付', specialists: specialists?.pendingStages() } : ({ ...requireMinecraftRuntime().buildRecoveryState(), buildDiagnostics: gradleDiagnosticState(project.path) }))
   const chargeMonitor = usesQuota ? new QuotaChargeMonitor({
     signal,
     history: quotaChargeHistory,
     target: async () => quotaChargeTarget(await readDeviceCredentials(), codexSetup?.environment.MODMIND_THIRD_PARTY_API_KEY),
-    readUsage: (target, usageSignal) => queryDeviceUsage(target.siteUrl, target.apiKey, usageSignal),
+    readUsage: async (target, usageSignal) => {
+      const usage = await queryDeviceUsage(target.siteUrl, target.apiKey, usageSignal)
+      void observeWallet(target, usage).catch(() => undefined)
+      return usage
+    },
     onAnomaly: error => {
       diagnosticJournal.record({ subsystem: 'ai', operation: 'quota-charge-guard', phase: 'paused', level: 'warning',
         message: error.message, data: { runId: context.runId, projectPath: project.path, thresholdCredits: 30, rule: error.rule } })
@@ -8095,36 +8247,31 @@ async function runExternalCodingAgent(
     }
     const publishWorkflowRoute = () => {
       const now = new Date().toISOString()
-      const detail = project.draft ? '先确认工程设置，再按任务分工' : delegation.requiredSkills.length ? '主代理负责分工与验收，专员执行' : delegation.coordinator ? '主代理协调，按需分派' : plan.skill ? '主代理按托管服务处理' : '主代理直接处理'
+      const detail = useSubagents ? '已启用子代理，按需派工' : '主代理直接处理'
       publishActivity({ kind: 'tool', tool: 'workbench_workflow', title: '智能工作流', status: 'completed', startedAt: now, completedAt: now, detail }, { itemId: 'workflow-' + turnId, streamId: 'workflow-' + turnId })
     }
     if (smart) publishWorkflowRoute()
     let packGuidance = ''
     const startPackPreparation = async () => {
-      if (delegation.prepareModpack && !project.draft && specialists) packGuidance = await specialists.prepareModpack(project, routingRequest)
+      if (useSubagents && !project.draft && specialists && workbenchDelegation(routingRequest, project, allowedSkills).prepareModpack) packGuidance = await specialists.prepareModpack(project, routingRequest)
     }
-    const manualSkills = () => delegation.requiredSkills.filter(skill => !packGuidance || skill !== 'diagnosis')
     const workflowGuidance = () => smart ? [
-      SMART_WORKFLOW_GUIDANCE,
+      useSubagents ? '独立的制作或排查工作优先分派给专员；简单或紧密关联的修改可在主会话直接完成。用 get 的 waitForProgress:true 等待进展，或 waitMs:0 查看当前 progress 和 outputs；专员可能继续修改已写入的文件。预览使用最终构建返回的贴图。建议专员：' + (workbenchDelegation(routingRequest, project, allowedSkills).requiredSkills.join('、') || '按任务选择') : '在当前会话亲自制作、验证并交付，沿用当前上下文。',
+      useSubagents && liteEdition && allowedSkills.includes('modmind-image-assets') && '贴图工单可直接声明实际交付的 PNG 路径。收不到专项回执时，用原 taskId 查询，编号丢失用 list 找回。中断后恢复原工单；如果图片请求已提交但仍无法确认结果，报告该任务和阻塞原因。只有明确的画面修改才另做一版。',
       packGuidance,
       pendingInstall && '继续原任务，沿用当前项目已完成的操作。原请求为：' + pendingInstall,
       project.kind === 'modpack' && isModpackInstallRequest(routingRequest) && MODPACK_INSTALL_GUIDANCE,
-      !project.draft && manualSkills().length > 0 && '另需派出：' + manualSkills().join('、') + '。用 modmind_workflow_delegate 的 operation=batch 按交付物派工，写清输入、输出和验收。未知文件可提供只读 sourceDirectory；有依赖的工作等前项回执再派。',
-      delegation.lightSkills.length > 0 && '只改数值或文案的工作（' + delegation.lightSkills.join('、') + '）派工时带 light:true，专员不加载专项 skill，按约定的值直接改并回读。',
-      !project.draft && !delegation.requiredSkills.length && delegation.coordinator && '本轮没有必须派出的专项。回答、读取和项目内置服务自己做；需要编写代码、制作素材或跨文件调查时再派专员。',
-      delegation.coordinator && '直接回答问题或协调项目内置服务；需要编写代码、制作素材、跨文件调查时，先分派给适合的专员。只发送任务要求、相关路径及验收标准。可用专项：' + [...allowedSkills, 'diagnosis'].join('、'),
-      recovery && '先用 modmind_workflow_delegate list 收取已存回执，继续原专项时用 resume。',
-      !project.draft && delegation.requiredSkills.includes('modmind-blockbench-modeling') && '将原图和可编辑模型输出路径交给建模专员，主会话处理其他事项。',
-      plan.small && !delegation.requiredSkills.length && '单项配方改值，核对目标配方与改动值即可收尾。'
+      useSubagents && recovery && '先用 modmind_workflow_delegate list 收取已存回执，继续原专项时用 resume。',
+      plan.small && '单项配方改值，核对目标配方与改动值即可收尾。'
     ].filter(Boolean).join('\n') : ''
     const gate = isInspiration ? undefined : new WorkbenchCompletionGate(routingRequest)
     // The verification helpers above run before this declaration; keep the same gate
     // reachable from both places instead of duplicating attempt state.
     completionGate = gate
     const completionInstructions = isInspiration ? '' : workbenchCompletionGuidance(creationTaskId)
-    const platformPrompt = [turnPrompts.prompt + inspirationRecall, completionInstructions, delegation.coordinator ? '' : studioProfile.instructions].filter(Boolean).join('\n\n')
+    const platformPrompt = [turnPrompts.prompt + inspirationRecall, completionInstructions, studioProfile.instructions].filter(Boolean).join('\n\n')
     const externalRunOptions: ExternalAgentRunOptions = {
-      workflowSkill: smart && !project.draft && !delegation.coordinator ? plan.skill : undefined,
+      workflowSkill: smart && !project.draft ? plan.skill : undefined,
       workflowGuidance: workflowGuidance(),
       ...(smart ? { forceCodexAppServer: true } : {}),
       inspirationFeatures,
@@ -8241,9 +8388,9 @@ async function runExternalCodingAgent(
       workflowSourceDirectory: bundledCodexSkillsDirectory(),
       userSkillStore: isInspiration ? undefined : userSkillStore,
       pluginTarget: createPluginBridgeTarget(project.path),
-      systemPrompt: isInspiration
+      systemPrompt: (isInspiration
         ? `你处于灵感台讨论与研究模式，使用本次对话选择的模型及推理设置。不得修改项目源码、安装项目依赖、构建或测试。${context.onboarding === 'moko-inspiration' ? mokoInspirationSystemPrompt(codexSetup?.model ?? runExternalConfiguration.model ?? '') : ''}${inspirationFeatures ? inspirationFeaturePrompt(inspirationFeatures, featurePluginService.enabled('image-studio')) + '\n' + inspirationWorkflowInstruction() : ''}${project.draft ? `\n${draftProjectContext(project)}` : ''}`
-        : `${WORKBENCH_REQUEST_GUIDANCE}\n\n${beginnerAgent ? BEGINNER_AGENT_WORKFLOW_GUIDANCE : ''}\n\n${project.draft ? `当前工程尚未创建。已记录的选择：${JSON.stringify(project.draft.target)}。结合本次对话补齐必要信息后使用 modmind_project_setup；不要手写模板或修改占位项目配置。` : delegation.coordinator ? WORKBENCH_COORDINATOR_GUIDANCE : codingWorkflowPrompt(project)}`,
+        : `${WORKBENCH_REQUEST_GUIDANCE}\n\n${beginnerAgent ? BEGINNER_AGENT_WORKFLOW_GUIDANCE : ''}\n\n${project.draft ? `当前工程尚未创建。已记录的选择：${JSON.stringify(project.draft.target)}。结合本次对话补齐必要信息后使用 modmind_project_setup；不要手写模板或修改占位项目配置。` : codingWorkflowPrompt(project)}`),
       sessionScope,
       sessionLane: backend,
       // A conversation owns its native CLI thread. Inspiration may resume
@@ -8385,10 +8532,10 @@ async function runExternalCodingAgent(
           }
         } : {}),
         ...(smart ? {
-          workflowPlan: () => ({ ...delegation, skill: delegation.coordinator ? undefined : plan.skill }),
-          workflowUndispatched: () => specialists?.missingDispatches(delegation.requiredSkills) ?? [],
-          beforeModpackApply: () => specialists?.requirePackPreparation(),
+          workflowPlan: () => ({ coordinator: false, requiredSkills: [], skill: plan.skill }),
+          ...(useSubagents ? { beforeModpackApply: () => specialists?.requirePackPreparation() } : {}),
           workflowDelegate: async (input: Record<string, unknown>) => {
+            if (!useSubagents) throw new Error('本轮未勾选使用子代理')
             if (project.draft) throw new Error('请先完成工程设置，再分派专项。')
             if (project.kind === 'modpack' && input.operation === 'start' && input.skill === 'minecraft-modpack-authoring' && isModpackInstallRequest(String(input.request ?? ''))) {
               return { status: 'use-project-tools', guidance: MODPACK_INSTALL_GUIDANCE }
@@ -8402,8 +8549,9 @@ async function runExternalCodingAgent(
           sendCodingProgress(pipelineEvent('planning', '分析材料', detail, 'running'))
           if (isInspiration) sendAiOutput(event, 'tool', detail, sessionId, project.path, context.runId)
         }),
-        modpackModules: input => inspectModpackModules(project, input),
+        modpackModules: input => inspectModpackModules(project, input, useSubagents),
         modpackDelegateModule: async input => {
+          if (!useSubagents) throw new Error('本轮未勾选使用子代理')
           buildUsed = false
           runtimeUsed = false
           lastBuildHashes = null
@@ -8442,9 +8590,8 @@ async function runExternalCodingAgent(
           if (wasDraft && smart) {
             allowedSkills.splice(0, allowedSkills.length, ...currentWorkflowSkills())
             plan = planWorkbenchTurn(routingRequest, project, allowedSkills)
-            delegation = workbenchDelegation(routingRequest, project, allowedSkills)
             await startPackPreparation()
-            externalRunOptions.workflowSkill = delegation.coordinator ? undefined : plan.skill
+            externalRunOptions.workflowSkill = plan.skill
             externalRunOptions.workflowGuidance = workflowGuidance()
             publishWorkflowRoute()
           }
@@ -8455,7 +8602,7 @@ async function runExternalCodingAgent(
             await writeTask()
           }
           sendCodingProgress(pipelineEvent('writing', '项目已创建', `${project.name} · ${project.loader} ${project.minecraftVersion}`, 'success'))
-          return { project: { ...project }, guidance: [delegation.coordinator ? WORKBENCH_COORDINATOR_GUIDANCE : codingWorkflowPrompt(project), smart && !delegation.coordinator && plan.skill ? '本轮请先读取 ' + plan.skill + ' 的 SKILL.md。' : '', packGuidance, manualSkills().length ? '本轮由你派工：用 modmind_workflow_delegate 一次派出 ' + manualSkills().join('、') + '（operation=batch），收齐回执后再交付。' : '', delegation.coordinator && '可用专项 ' + [...allowedSkills, 'diagnosis'].join('、')].filter(Boolean).join('\n'), next: '项目已创建。需求明确就直接继续制作；否则询问一个必要问题并给出选项和推荐。无需再次确认开始，也不要重建工程。' }
+          return { project: { ...project }, guidance: [codingWorkflowPrompt(project), smart && plan.skill ? '本轮请先读取 ' + plan.skill + ' 的 SKILL.md。' : '', workflowGuidance()].filter(Boolean).join('\n'), next: '项目已创建。需求明确就直接继续制作；否则询问一个必要问题并给出选项和推荐。无需再次确认开始，也不要重建工程。' }
         },
         serverOperation: input => localServerAgentOperation(project, input, signal),
         creationContext: input => {
@@ -8743,7 +8890,7 @@ async function runExternalCodingAgent(
         }
       }
     }
-    if (smart) {
+    if (useSubagents) {
       const route = () => {
         const selected = liveSelection.selection
         return [backend, selected?.account, selected?.group, selected?.model ?? codexSetup?.model ?? runExternalConfiguration.model ?? '本地默认'].filter(Boolean).join(' / ')
@@ -8762,6 +8909,7 @@ async function runExternalCodingAgent(
           const studio = packResearch ? 'modpack-mods' : ({ 'modmind-blockbench-modeling': 'model-studio', 'modmind-image-assets': 'image-studio', 'minecraft-sound-authoring': 'sound-studio' } as Record<string,string>)[order.skill]
           let usage: import('../shared/types').AiTokenUsage | undefined
           let previewDraft: string | undefined
+          const images = liteEdition && studio === 'image-studio' ? new SpecialistImages(directory, order.id, order.outputs, childLifetime) : undefined
           const modelOutputs = order.outputs.filter(file => /\.bbmodel$/i.test(file))
           const unreadReferences = new Set(order.inputs.filter(file => /\.(png|jpe?g|webp)$/i.test(file)))
           const canInspectDraft = () => firstModelDraft && !unreadReferences.size
@@ -8773,9 +8921,10 @@ async function runExternalCodingAgent(
             forceCodexAppServer: true, specialistSandbox: 'read-only',
             readOnly: order.skill === 'diagnosis', approvalMode: externalRunOptions.approvalMode, onApproval: externalRunOptions.onApproval,
             completedDelivery: async () => order.outputs.length ? (order.projectFile ? '专项会话已结束，已写项目文件仍待验收。' : '专项会话已结束，宿主将检查可编辑草稿。') + '\nMODMIND_DRAFT' : undefined,
-            signal: childLifetime, workbenchFeatures, workflowSkill: order.light ? undefined : order.skill, workflowSourceDirectory: bundledCodexSkillsDirectory(),
+            signal: childLifetime, workbenchFeatures: { ...workbenchFeatures!, subagents: false }, workflowSkill: order.light ? undefined : order.skill, workflowSourceDirectory: bundledCodexSkillsDirectory(),
             prompt: [order.request, '验收要求 ' + order.acceptance, '输入 ' + JSON.stringify(order.inputs), order.sourceDirectory && '只读源目录 ' + order.sourceDirectory + '。用 list-source 列目录，用 read 读项目相对路径。', '交付路径 ' + JSON.stringify(order.outputs),
-              order.projectFile && '你负责直接实施。用 modmind_specialist_file 的 read 查看现有内容，write 立即保存到当前真实项目的约定输出。逐项回读再验收。已写文件在中断后保留。',
+              images && '每个交付目标用 outputPath 指定。生成成功后，使用回执里的图片路径作为像素处理工具的 dataUrl；处理后取返回的 path。用 modmind_specialist_file 的 save-image（path 为约定交付 PNG，sourcePath 为图片路径）保存，再 read 回读。缺回执用 list-images 找回，预览用 read-image。如果取回或交付失败，报告原路径与错误。只有确需调整画面时才用 revisionReason 发起新一版。',
+              !images && order.projectFile && '你负责直接实施。用 modmind_specialist_file 的 read 查看现有内容，write 立即保存到当前真实项目的约定输出。逐项回读再验收。已写文件在中断后保留。',
               firstModelDraft && studio === 'model-studio' ? '用户只要第一版可编辑草稿。先用 modmind_specialist_file read 查看每张参考图，再一次制作完整轮廓。完整候选成功预览，或写入并 preview-model 重开后，把草稿回执交给主代理。' : ''].filter(Boolean).join('\n'),
             systemPrompt: order.skill === 'diagnosis'
               ? '你提供只读调查结果。用简短要点回传证据、冲突候选、缺少的材料和建议的下一步。区分当前可见的底座与用户指定的目标清单。材料缺失时列出具体缺项，把安装、进一步派工和整单交付判断留给主代理。'
@@ -8811,7 +8960,7 @@ async function runExternalCodingAgent(
                 ? '整合包只读调研。用 modmind_specialist_file 读取工单的清单和锁文件。用 modmind_modpack_discover 查询和核对候选，需要时用 modmind_project_knowledge_read 读取用户引用的项目笔记。把版本、侧别、依赖、冲突及待查项写入回执。'
                 : '当前目录是本专项的工作副本。使用 modmind_specialist_file 读材料和写入指定草稿，并回读验收。模型、图片及声音可用已开放的工坊工具。保存 .bbmodel 后可用 preview-model 重开模型卡，返回实际部件数。用户只要第一版时，以约定的草稿标准验收后直接交付。引用的 skill 材料从 skill:references/ 读取。直接通过专项工具完成文件操作。',
               specialistFile: async (input, references) => {
-                const result = await specialistFile(order, directory, input, childLifetime, references, project)
+                const result = await specialistFile(order, directory, input, childLifetime, references, project, images)
                 if (input.operation === 'read' && 'dataUrl' in result && result.dataUrl) unreadReferences.delete(String(input.path))
                 if (input.operation === 'write' && String(input.path).endsWith('.bbmodel')) await checkpoint()
                 if (input.operation === 'preview-model' && studio === 'model-studio' && featurePluginService.enabled(studio)) {
@@ -8838,11 +8987,12 @@ async function runExternalCodingAgent(
               updateTodo: async () => ({}), runtimeState: async () => ({}),
               featureCatalog: async () => (await features.featureCatalog!()).filter(f => f.id === studio),
               featureTools: async surface => (await features.featureTools!(surface)).filter(f => f.pluginId === studio &&
-                (!packResearch || f.permission === 'read' && modpackResearchActions.has(f.action))),
+                (!packResearch || f.permission === 'read' && modpackResearchActions.has(f.action))).map(tool => images ? imageSpecialistTool(tool) : tool),
               featureInvoke: async (id, action, input, context) => {
                 if (!studio || id !== studio) throw new Error('该工具不在本专项的工作范围内')
                 if (packResearch && !modpackResearchActions.has(action)) throw new Error('整合包调研仅可查询模组目录')
-                const invoke = () => features.featureInvoke!(id, action, input, context)
+                const invoke = (args = input) => features.featureInvoke!(id, action, args, context)
+                if (images) return images.call(action, input, invoke)
                 if (studio === 'model-studio') {
                   const modelStudio = featurePluginService.service<ReturnType<typeof import('../../feature-plugins/model-studio/main').activate>>(studio)
                   if (!modelStudio.withSpecialistWorkspace) throw new Error('更新模型工坊后可在专项副本内使用 Blockbench。已存草稿可通过工作台模型卡预览')
@@ -8904,8 +9054,9 @@ async function runExternalCodingAgent(
             }
           })).finally(() => featurePluginService.stopForSignal(childLifetime))
           const answer = (result.finalAnswer?.text ?? result.summary).trim()
-          const accepted = /(?:^|\n)MODMIND_ACCEPTED$/.test(answer)
-          return { summary: answer.replace(/(?:^|\n)MODMIND_(?:ACCEPTED|DRAFT)$/, '').trim(), draftOnly: order.outputs.length > 0 && !accepted, usage: usage ?? result.usage }
+          const verdict = [...answer.matchAll(/^MODMIND_(ACCEPTED|DRAFT)[ \t]*\r?$/gm)].at(-1)?.[1]
+          const accepted = verdict === 'ACCEPTED' || (!verdict && Boolean(images && order.projectFile))
+          return { summary: answer.replace(/^MODMIND_(?:ACCEPTED|DRAFT)[ \t]*\r?$/gm, '').trim(), draftOnly: order.outputs.length > 0 && !accepted, usage: usage ?? result.usage }
         }, (activity, id) => publishActivity(activity, { itemId: 'specialist-' + id, streamId: 'specialist-' + id }), firstModelDraft)
     }
     if (recovery && specialists) await specialists.restoreTurn()
@@ -8919,7 +9070,12 @@ async function runExternalCodingAgent(
     if (gate) {
       externalRunOptions.pauseOnExhaustedRetryBatch = gate.requireDelivery
       externalRunOptions.reviewWorkbenchTurn = async (candidate, attemptSignal, undispatched) => {
-        if (specialists) await awaitWithAbort(specialists.settle(), attemptSignal)
+        if (specialists) {
+          await awaitWithAbort(specialists.settle(), attemptSignal)
+          const receiptUpdate = await awaitWithAbort(specialists.collectUnread(), attemptSignal)
+          if (receiptUpdate) return { kind: 'continue' as const, followUp: receiptUpdate }
+        }
+        if (liteEdition) await awaitWithAbort(buildTasks.waitForLatest(), attemptSignal)
         throwIfAborted(attemptSignal)
         const timeout = AbortSignal.timeout(BOOKKEEPING_TIMEOUT_MS)
         const reviewSignal = AbortSignal.any([attemptSignal, timeout])
@@ -8960,13 +9116,12 @@ async function runExternalCodingAgent(
     if (!signal.aborted) await routeWatch?.check()
     routeWatch?.stop()
     throwIfAborted(signal)
-    // A coordinator turn never completes on work it was supposed to dispatch.
-    if (delegation.coordinator) specialists?.assertDispatched(delegation.requiredSkills)
     if (!completedAnswer(result)) {
       throw Object.assign(new Error('本轮已结束，但未收到完整回复。已保留当前修改和会话，请检查后再继续。'), { name: 'ExternalAgentOutputError' })
     }
     moduleTasks.assertCollected()
-    buildTasks.assertCollected()
+    if (liteEdition) await awaitWithAbort(buildTasks.collectForDelivery(), signal)
+    else buildTasks.assertCollected()
     optionalTestingService()?.playerTestService?.assertReadyForSignal(signal)
     if (activeTask.conversationId && result.sessionId) {
       await conversationStore.setNativeState(project.path, activeTask.conversationId, generation, backend, result.sessionId, result.nativeTurnId, turnId, externalRunOptions.sessionHome).catch(() => undefined)
@@ -8985,7 +9140,8 @@ async function runExternalCodingAgent(
     const hasTargetChanges = targetChanges.some(target => target.changedFiles?.length)
     const finalIntent = hasTargetChanges ? 'engineering' : declaredIntent ?? (changedFiles.length ? 'engineering' : 'informational')
     activeTask.changedFiles = changedFiles
-    const finalResponse = (specialists?.delivery(completedAnswer(result)) ?? completedAnswer(result)).slice(-120_000)
+    const answer = specialists?.delivery(completedAnswer(result)) ?? completedAnswer(result)
+    const finalResponse = [finalTextureReply(answer, buildUsed ? builtTextures : []), buildUsed && textureIssues.length ? '以下贴图尚未从构建产物验证：\n' + textureIssues.join('\n') : ''].filter(Boolean).join('\n\n').slice(-120_000)
     if (surface === 'inspiration' && inspirationFeatures && context.conversationId && context.turnId) {
       try {
         throwIfAborted(signal, '灵感任务已停止')
@@ -9133,6 +9289,7 @@ async function runExternalCodingAgent(
   } finally {
     routeWatch?.stop()
     chargeMonitor?.stop()
+    if (usesQuota) void refreshWalletAfterTurn(codexSetup?.environment.MODMIND_THIRD_PARTY_API_KEY).catch(() => undefined)
     await specialists?.close()
     for (const id of turnAdapterRoutes) chatCompletionsAdapter.releaseRoute(id)
     await buildTasks.close()
@@ -9304,6 +9461,7 @@ async function runAutomatedE2E(): Promise<void> {
 }
 
 function registerIpc(): void {
+  registerLocalLauncherIpc({ check: requireLinkWindow, project: requireProject, build: () => buildProjectWithLock(), latest: findBuiltArtifact })
   const contributionFor = (sender: Electron.WebContents): ContributionService => {
     if (sender !== mainWindow?.webContents || !contributionService) throw new Error('请在 ModMind 主窗口的设置中操作。')
     return contributionService
@@ -9351,7 +9509,12 @@ function registerIpc(): void {
     const selected = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options)
     return selected.canceled || !selected.filePaths[0] ? null : userSkillStore.import(selected.filePaths[0])
   })
-  ipcMain.on('app:platformInfo', (event) => { event.returnValue = runtimePlatformInfo(process.platform, process.arch, app.isPackaged) })
+  ipcMain.on('app:rendererBootstrap', event => {
+    event.returnValue = {
+      platform: runtimePlatformInfo(process.platform, process.arch, app.isPackaged),
+      navigation: liteEdition && event.sender === mainWindow?.webContents ? featurePluginService.navigation() : []
+    }
+  })
   diagnosticHandle('app:version', () => app.getVersion())
   diagnosticHandle('app:getChangelog', (event) => {
     const snapshot = appChangelogService?.snapshot() ?? { currentVersion: app.getVersion(), automatic: false, releases: [] }
@@ -9362,6 +9525,11 @@ function registerIpc(): void {
     return appChangelogService?.markPresented()
   })
   diagnosticHandle('app:checkForUpdates', () => {
+    if (liteEdition) {
+      liteReleaseRequest ??= checkLiteRelease(app.getVersion(), (url, options) => net.fetch(url, options))
+        .finally(() => { liteReleaseRequest = null })
+      return liteReleaseRequest
+    }
     if (!appUpdateService) throw new Error('自动更新服务尚未就绪')
     return appUpdateService.checkForUpdates(checkForAppUpdates)
   })
@@ -9376,6 +9544,7 @@ function registerIpc(): void {
     return appUpdateService.updateNow(checkForAppUpdates)
   })
   diagnosticHandle('app:reinstallLatest', async (_event, confirmed: unknown) => {
+    if (liteEdition) throw new Error('请通过极速版压缩包更新客户端')
     if (app.getVersion().endsWith('-plugintest')) throw new Error('插件测试版请使用 1.5.0-plugintest 安装包重装，不接入正式版更新通道')
     if (confirmed !== true) throw new Error('请先确认重装')
     const reinstallTarget = await checkPublishedAppVersion(app.getVersion())
@@ -9469,7 +9638,10 @@ function registerIpc(): void {
     if (event.sender !== mainWindow?.webContents) throw new Error('请在主窗口读取最近项目状态')
     return featurePluginService.recentProjectStatuses(await readRecentProjects(false))
   })
-  diagnosticHandle('feature-plugins:store', () => featureStoreService.snapshot())
+  diagnosticHandle('feature-plugins:store', () => {
+    if (liteEdition) void featureStoreService.refresh()
+    return featureStoreService.snapshot()
+  })
   diagnosticHandle('feature-plugins:refreshStore', () => featureStoreService.refresh(true))
   diagnosticHandle('feature-plugins:installOfficial', (event, id: unknown) => {
     if (event.sender !== mainWindow?.webContents || typeof id !== 'string') throw new Error('请在主窗口安装功能')
@@ -9510,6 +9682,10 @@ function registerIpc(): void {
     return featurePluginService.uninstall(id)
   })
   diagnosticHandle('window:minimize', (event) => (BrowserWindow.fromWebContents(event.sender) ?? mainWindow)?.minimize())
+  diagnosticHandle('window:getFullScreen', event => event.sender === mainWindow?.webContents && mainWindow.isFullScreen())
+  diagnosticHandle('window:setFullScreen', (event, value: boolean) => {
+    if (liteEdition && event.sender === mainWindow?.webContents && typeof value === 'boolean') mainWindow.setFullScreen(value)
+  })
   diagnosticHandle('window:maximize', (event) => {
     const window = BrowserWindow.fromWebContents(event.sender) ?? mainWindow
     if (window?.isMaximized()) window.unmaximize()
@@ -9526,12 +9702,32 @@ function registerIpc(): void {
     resolveCloseChoice({ behavior: choice, remember: remember === true })
     resolveCloseChoice = null
   })
-  diagnosticHandle('window:openDetached', (_event, view: unknown, title: unknown) => {
+  diagnosticHandle('window:openDetached', async (event, view: unknown, title: unknown) => {
     const target = typeof view === 'string' ? view : ''
+    const chat = parseDetachedChat(target)
+    if (chat && liteEdition && event.sender === mainWindow?.webContents) {
+      const project = await readProjectInfo(path.resolve(chat.path))
+      const doc = project && await conversationStore.readContext(project.path, chat.id)
+      if (!doc || doc.surface !== chat.surface) throw new Error('找不到该对话')
+      return { alwaysOnTop: createDetachedWindow(target, doc.title).isAlwaysOnTop() }
+    }
     const pluginView = featurePluginService.list().some(plugin => featurePluginService.enabled(plugin.id) && plugin.manifest?.views?.some(view => view.id === target))
     if (!sidebarViewIds.has(target as SidebarViewId) && !pluginView) throw new Error('Unsupported detached window target')
     const window = createDetachedWindow(target as DetachedWindowTarget, typeof title === 'string' ? title : '')
     return { alwaysOnTop: window.isAlwaysOnTop() }
+  })
+  diagnosticHandle('window:resumeDetachedChat', async event => {
+    const source = [...detachedWindows.entries()].find(([,window]) => window.webContents === event.sender)
+    const chat = parseDetachedChat(source?.[0] ?? null)
+    if (!chat || !mainWindow) throw new Error('找不到这段对话的主窗口')
+    const owner = await readProjectInfo(path.resolve(chat.path))
+    const row = owner && (await conversationStore.list(owner.path, chat.surface, true)).find(item => item.id === chat.id)
+    if (!row) throw new Error('对话已被移除')
+    if (row.archived) throw new Error('请在侧栏取消归档后继续对话')
+    mainWindow.webContents.send('window:resumeChat', owner, row)
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
   })
   diagnosticHandle('window:getDetachedState', (event) => {
     const window = BrowserWindow.fromWebContents(event.sender)
@@ -9575,14 +9771,21 @@ function registerIpc(): void {
     report({ phase: 'analyzing', sourceName })
     const existingProject = await readProjectInfo(sourcePath).catch(() => null)
     if (existingProject) return { existingProject, archive: sourceType === 'zip' }
-    return inspectStudioSource(sourcePath)
+    return liteEdition ? inspectDesktopSource(event.sender.id, sourcePath) : inspectStudioSource(sourcePath)
   })
 
   diagnosticHandle('project:listLoaderVersions', (_event, refresh = false) =>
     Promise.all([requireLoaderCatalog().list(Boolean(refresh)), requireLoaderCatalog().listPlugins(Boolean(refresh))]).then(options => options.flat())
   )
 
-  diagnosticHandle('project:adoptExisting', (_event, input: ExistingProjectAdoptInput) => adoptStudioProject(input))
+  diagnosticHandle('project:adoptExisting', (event, input: ExistingProjectAdoptInput) =>
+    liteEdition && input?.copyMode ? adoptDesktopCopy(event.sender, input) : adoptStudioProject(input))
+  diagnosticHandle('project:cancelAdoption', (event, id: string) => {
+    const active = copyJobs.get(event.sender.id)
+    if (!active || active.id !== id || active.job.finishing) return false
+    active.job.controller.abort()
+    return true
+  })
 
   diagnosticHandle('project:createDraft', async (_event, message: string) => {
     assertProjectNavigationAllowed()
@@ -9719,6 +9922,17 @@ function registerIpc(): void {
     if (!project) throw new Error('项目不存在或不是有效的 ModMind 项目')
     return listDirectory(project.path, '', true)
   })
+  diagnosticHandle('project:listChildren', async (_event, projectPath: string, relative: string) => {
+    const project = requireProject()
+    if (!sameProjectPath(project.path, projectPath)) throw new Error('项目已切换，请重新打开目录')
+    if (typeof relative !== 'string') throw new Error('目录无效')
+    if (relative) {
+      await scopedFilePath(project.path, relative)
+      const parts = relative.replaceAll('\\', '/').split('/')
+      if (isToolDataDirectory(parts[0]) || parts.some(part => ignoredDirectories.has(part))) throw new Error('此目录不在文件树中')
+    }
+    return listDirectory(project.path, relative, true, false)
+  })
   diagnosticHandle('project:listImageAssets', async (): Promise<ProjectImageAsset[]> => {
     const root = requireProject().path
     const flatten = (nodes: FileNode[]): FileNode[] => nodes.flatMap((node) => node.type === 'directory' ? flatten(node.children ?? []) : [node])
@@ -9730,10 +9944,10 @@ function registerIpc(): void {
     }
     return assets
   })
-  diagnosticHandle('project:readImageAsset', async (_event, relativePath: string, projectPath?: string): Promise<string> => {
+  diagnosticHandle('project:readImageAsset', async (_event, relativePath: string, projectPath?: string, rendition?: 'thumbnail' | 'preview'): Promise<string> => {
     const project = projectPath?.trim() ? await readProjectInfo(path.resolve(projectPath)) : requireProject()
     if (!project) throw new Error('项目不存在或不是有效的 ModMind 项目')
-    return readProjectImage(project.path, relativePath)
+    return readProjectImage(project.path, relativePath, rendition)
   })
   diagnosticHandle('project:readModelAsset', async (_event, relativePath: string, projectPath: string) => {
     const project = await readProjectInfo(path.resolve(projectPath))
@@ -9823,6 +10037,11 @@ function registerIpc(): void {
     if (!project) throw new Error('项目不存在或不是有效的 ModMind 项目')
     return conversationStore.saveView(project.path, conversationId, generation, view, title)
   })
+  diagnosticHandle('conversations:recentReplyRate', async (_event, projectPath: string, conversationId: string) => {
+    const project = await readProjectInfo(path.resolve(projectPath))
+    if (!project) throw new Error('项目不存在或不是有效的 ModMind 项目')
+    return conversationStore.recentReplyRate(project.path, conversationId)
+  })
   diagnosticHandle('conversations:eventsSince', async (_event, projectPath: string, conversationId: string, generation: number, afterSequence?: number, limit?: number) => {
     const project = await readProjectInfo(path.resolve(projectPath))
     if (!project) throw new Error('项目不存在或不是有效的 ModMind 项目')
@@ -9833,6 +10052,12 @@ function registerIpc(): void {
     if (!project) throw new Error('项目不存在或不是有效的 ModMind 项目')
     if (runsForProject(project.path).some(run => run.conversationId === conversationId)) throw new Error('请先停止当前任务，再删除对话内容')
     return conversationStore.replaceView(project.path, conversationId, generation, view)
+  })
+  diagnosticHandle('conversations:saveShare', async (event, title: string, markdown: string) => {
+    if (!liteEdition || event.sender !== mainWindow?.webContents || typeof title !== 'string' || typeof markdown !== 'string') throw new Error('无法导出对话')
+    const name = title.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim().slice(0,100) || 'ModMind 对话'
+    const result = await dialog.showSaveDialog(mainWindow!, { title:'分享对话', defaultPath:name+'.md', filters:[{name:'Markdown', extensions:['md']}] })
+    if (!result.canceled && result.filePath) await fs.writeFile(result.filePath, markdown, 'utf8')
   })
   diagnosticHandle('conversations:fork', async (_event, projectPath: string, input) => {
     const project = await readProjectInfo(path.resolve(projectPath))
@@ -9984,6 +10209,45 @@ function registerIpc(): void {
     if (!project) throw new Error('项目不存在或不是有效的 ModMind 项目')
     const normalized = relativePath ? normalizeReadablePath(relativePath, project) : ''
     shell.showItemInFolder(resolveProjectPathFor(project, normalized))
+  })
+  diagnosticHandle('project:buildArtifacts', async (_event, projectPath: string) => {
+    const project = await readProjectInfo(path.resolve(projectPath))
+    if (!project) return []
+    return buildArtifactList(project.path, (await new CreationFeedbackService(project).state()).builds)
+  })
+  diagnosticHandle('project:fileLinkAction', async (event, projectPath: string, target: ProjectFileTarget, action: string) => {
+    const project = await readProjectInfo(path.resolve(projectPath))
+    const owner = BrowserWindow.fromWebContents(event.sender)
+    if (!project || !owner || !['menu', 'reveal'].includes(action)) throw new Error('成品文件不可用')
+    let choice = action
+    if (action === 'menu') {
+      choice = await new Promise<string>(resolve => {
+        const menu = Menu.buildFromTemplate([
+          { label: '在文件资源管理器中打开', click: () => resolve('reveal') },
+          { label: '复制文件路径', click: () => resolve('copy') },
+          { type: 'separator' },
+          { label: '另存为…', click: () => resolve('save') }
+        ])
+        menu.popup({ window: owner, callback: () => setImmediate(() => resolve('')) })
+      })
+    }
+    if (!choice) return
+    const resolveFile = async (): Promise<string> => {
+      if (typeof target?.artifactId === 'string') return resolveBuildArtifact(project.path, (await new CreationFeedbackService(project).state()).builds, target.artifactId)
+      if (typeof target?.path !== 'string' || !validProjectFile(target.path)) throw new Error('请选择当前项目里的文件')
+      const file = await scopedFilePath(project.path, normalizeReadablePath(target.path, project))
+      if (!await fs.stat(file).then(stat => stat.isFile(), () => false)) throw new Error('项目中找不到这个文件，可能已移动或删除')
+      return file
+    }
+    const file = await resolveFile()
+    if (choice === 'reveal') shell.showItemInFolder(file)
+    if (choice === 'copy') clipboard.writeText(file)
+    if (choice === 'save') {
+      const result = await dialog.showSaveDialog(owner, { title: '文件另存为', defaultPath: path.join(app.getPath('downloads'), path.basename(file)) })
+      if (!result.canceled && result.filePath && !sameProjectPath(file, result.filePath)) {
+        await fs.copyFile(await resolveFile(), result.filePath)
+      }
+    }
   })
   diagnosticHandle('project:hasExportArtifact', async (_event, projectPath?: string) => {
     const project = projectPath?.trim() ? await readProjectInfo(path.resolve(projectPath)) : requireProject()
@@ -11044,7 +11308,7 @@ app.whenReady().then(async () => {
     for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send('feature-plugins:storeChanged', snapshot)
   })
   await featureStoreService.initialize()
-  void featureStoreService.refresh()
+  if (!liteEdition) void featureStoreService.refresh()
   configureNativeFeatureServices(id => featurePluginService.service<Record<string, unknown>>(id))
   protocol.handle('modmind-feature', request => featurePluginService.serve(request))
   await pruneSavedBackgroundMedia(app.getPath('userData')).catch(error => console.warn('背景素材清理失败', error))
@@ -11078,7 +11342,7 @@ app.whenReady().then(async () => {
   modProviderRegistry = null
   setNetworkProxy((await readSettings().catch(() => null))?.networkProxyUrl ?? '')
   if (!hasSingleInstanceLock) return
-  appUpdateService = new AppUpdateService({
+  appUpdateService = liteEdition ? null : new AppUpdateService({
     currentVersion: app.getVersion(),
     updateUrl: configuredAppUpdateUrl(),
     userDataPath: app.getPath('userData'),
@@ -11087,13 +11351,13 @@ app.whenReady().then(async () => {
     quit: () => app.quit(),
     notifyDownloaded: (version) => notifyUser('ModMind 更新已下载', `${version} 已准备好，下次启动时将自动安装`)
   })
-  appUpdateService.subscribe((state) => {
+  appUpdateService?.subscribe((state) => {
     for (const window of BrowserWindow.getAllWindows()) {
       if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send('app:updateState', state)
     }
   })
-  if (!app.getVersion().endsWith('-plugintest')) {
-    if (await appUpdateService.installPendingUpdateOnStartup()) return
+  if (!liteEdition && !app.getVersion().endsWith('-plugintest')) {
+    if (await appUpdateService?.installPendingUpdateOnStartup()) return
     await migrateLegacyUserData()
   }
   appChangelogService = new AppChangelogService({
@@ -11103,7 +11367,16 @@ app.whenReady().then(async () => {
     installMarkerPath: process.platform === 'win32' ? path.join(process.resourcesPath, 'modmind-install-versions.txt') : undefined
   })
   await appChangelogService.initialize()
-  if (process.platform === 'win32') app.setAppUserModelId(applicationUserModelId())
+  if (process.platform === 'win32') {
+    const appId = applicationUserModelId()
+    app.setAppUserModelId(appId)
+    if (liteEdition && app.isPackaged) {
+      const programs = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs')
+      await syncLiteTaskbarShortcut(programs, process.execPath, appId).catch(error => {
+        console.warn('无法更新极速版任务栏图标', error)
+      })
+    }
+  }
   app.on('browser-window-created', (_, window) => optimizer.watchWindowShortcuts(window))
   registerIpc()
   await diagnosticIpcOperations.run('startup', 'terminal-session-cleanup', {}, () => cleanupTerminalScripts(path.join(app.getPath('userData'), 'terminal-sessions')))

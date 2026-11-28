@@ -5,7 +5,8 @@ import path from 'node:path'
 // Keep the two full suites sequential while the real-game matrix uses the GPU.
 // The 20 s runner budget includes child-process startup; assertions and their
 // own operation/abort deadlines remain unchanged.
-const main = process.cwd(), branch = path.resolve(process.argv[2] || 'D:/Codex/UserData/worktrees/modmind-1-4-14/modmind')
+if (!process.argv[2]) throw new Error('Pass the target 1.4 checkout as the first argument')
+const main = process.cwd(), branch = path.resolve(process.argv[2])
 const results = []
 for (const [cwd, name] of [[branch, 'port'], [main, 'unified']]) {
   const report = path.join(cwd, `test-results/game-control-regression-${name}-final.json`)

@@ -5,6 +5,7 @@ import { orderedFeatureGroups, type FeatureStoreEntry } from '../../../shared/fe
 import { featureDefinitionApplies, featurePageApplies, featureProjectStudioId } from '../../../shared/featureApplicability'
 import type { ProjectInfo, UiMode } from '../../../shared/types'
 import { useFeatureStore } from '../useFeatureStore'
+import { studioIcon } from '../studioIcon'
 import { refreshFeaturePlugins, useFeaturePlugins } from '../featurePlugins'
 import { canSelectFeature, featureBundles, featureInstallPlan, isLocalFeatureEntry, isStudioEntry, isSupportEntry } from '../featureInstallPlan'
 import { useConfirmDialog } from './InteractionDialogs'
@@ -19,12 +20,11 @@ function status(entry: FeatureStoreEntry): string {
 }
 function FeatureIcon({ entry }: { entry: FeatureStoreEntry }): React.JSX.Element {
   const name = entry.manifest?.views?.[0]?.icon
-  const studioIcon = entry.id === 'studio-shader' ? icons.Sun : entry.id === 'studio-modpack' ? icons.Layers : entry.id === 'studio-server-plugin' ? icons.Server : icons.Blocks
-  const Icon = isStudioEntry(entry) ? studioIcon : name ? (icons as unknown as Record<string, icons.LucideIcon>)[name] ?? icons.Package : icons.Package
+  const Icon = isStudioEntry(entry) ? studioIcon(entry.id) : name ? (icons as unknown as Record<string, icons.LucideIcon>)[name] ?? icons.Package : icons.Package
   return <span className="feature-store-icon"><Icon size={22} /></span>
 }
 
-export default function FeaturesPage({ project, uiMode, tutorialActive = false, onOpen, onSettings }: { project: ProjectInfo | null; uiMode: UiMode; tutorialActive?: boolean; onOpen: (id: string) => void; onSettings: (id: string) => void }): React.JSX.Element {
+export default function FeaturesPage({ project, uiMode, inspect, onInspected, tutorialActive = false, onOpen, onSettings }: { project: ProjectInfo | null; uiMode: UiMode; inspect?: { id: string }; onInspected?: () => void; tutorialActive?: boolean; onOpen: (id: string) => void; onSettings: (id: string) => void }): React.JSX.Element {
   const store = useFeatureStore(), local = useFeaturePlugins()
   const [view, setView] = useState<'features' | 'studios' | 'custom'>('features')
   const [communityOpen, setCommunityOpen] = useState(false)
@@ -62,6 +62,15 @@ export default function FeaturesPage({ project, uiMode, tutorialActive = false, 
   const shown = scoped.filter(entry => matchesFilter(entry) && `${entry.id} ${entry.name} ${entry.description}`.toLowerCase().includes(query.trim().toLowerCase()))
     .sort((a, b) => view === 'studios' ? Number(Boolean(a.builtin)) - Number(Boolean(b.builtin)) || a.name.localeCompare(b.name, 'zh-CN') : Number(b.updateAvailable) - Number(a.updateAvailable) || a.name.localeCompare(b.name, 'zh-CN'))
   const selected = shown.find(entry => entry.id === selection)
+  useEffect(() => {
+    if (!inspect) return
+    const entry = store.entries.find(item => item.id === inspect.id)
+    if (!entry) return
+    setView(isLocalFeatureEntry(entry) ? 'custom' : isStudioEntry(entry) ? 'studios' : 'features')
+    setCategory(isSupportEntry(entry) ? '支持组件' : '全部功能')
+    setFilter('installed'); setQuery(''); setSelection(entry.id); setShowDetail(true)
+    onInspected?.()
+  }, [inspect, store.entries, onInspected])
   useEffect(() => {
     const detail = detailRef.current
     if (showDetail && selected && !detail?.open) detail?.show()

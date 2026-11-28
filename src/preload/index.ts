@@ -11,7 +11,11 @@ import type {AdvancedAssetPreviewOptions, AdvancedAssetProgram, ReferenceImageAs
 import type { LocalServerEvent, LocalServerState, LocalTestOptions, LocalTestState, MinecraftLaunchOptions, MinecraftRuntimeEvent, MinecraftRuntimeState } from '../shared/minecraft'
 import type { AddonImportSelection, AddonPlatformInstallInput, AddonPrepareInput, AddonRelationshipRole, AddonSearchProvider, AudioImportInput, ContentCreateInput, DependencyInstallInput, GitCommitInput, MavenDependencyInput, ReleasePublishInput, ReleaseSettings, TestTarget } from '../shared/production'
 
-const platformInfo = Object.freeze(ipcRenderer.sendSync('app:platformInfo')) as Readonly<import('../shared/platform').RuntimePlatformInfo>
+const bootstrap = ipcRenderer.sendSync('app:rendererBootstrap') as {
+  platform: import('../shared/platform').RuntimePlatformInfo
+  navigation: import('../shared/featurePlugins').FeatureNavigationEntry[]
+}
+const platformInfo = Object.freeze(bootstrap.platform)
 window.addEventListener('DOMContentLoaded', () => { document.documentElement.dataset.platform = platformInfo.os }, { once: true })
 
 let pendingCloseRequest = false
@@ -246,8 +250,21 @@ const api: ModMindApi = {
     resolveClose: (choice, remember) => invoke('window:resolveClose', choice, remember),
     minimize: () => invoke('window:minimize'),
     maximize: () => invoke('window:maximize'),
+    getFullScreen: () => invoke('window:getFullScreen'),
+    setFullScreen: value => invoke('window:setFullScreen', value),
+    onFullScreenChanged: listener => {
+      const handle = (_event: Electron.IpcRendererEvent, value: boolean) => listener(value)
+      ipcRenderer.on('window:fullScreenChanged', handle)
+      return () => { ipcRenderer.removeListener('window:fullScreenChanged', handle) }
+    },
     close: () => invoke('window:close'),
     openDetachedWindow: (target: DetachedWindowTarget, title: string) => invoke('window:openDetached', target, title),
+    resumeDetachedChat: () => invoke('window:resumeDetachedChat'),
+    onResumeChat: listener => {
+      const handle = (_event: Electron.IpcRendererEvent, owner: import('../shared/types').ProjectInfo, row: import('../shared/types').ConversationSummary) => listener(owner, row)
+      ipcRenderer.on('window:resumeChat', handle)
+      return () => { ipcRenderer.removeListener('window:resumeChat', handle) }
+    },
     getDetachedWindowState: () => invoke('window:getDetachedState'),
     setDetachedWindowAlwaysOnTop: (alwaysOnTop: boolean) => invoke('window:setDetachedAlwaysOnTop', alwaysOnTop)
   },
@@ -294,11 +311,18 @@ const api: ModMindApi = {
       ipcRenderer.on('project:inspectionProgress', handler)
       return () => ipcRenderer.removeListener('project:inspectionProgress', handler)
     },
+    onAdoptionProgress: listener => {
+      const handle = (_event: Electron.IpcRendererEvent, progress: import('../shared/types').AdoptionProgress) => listener(progress)
+      ipcRenderer.on('project:adoptionProgress', handle)
+      return () => { ipcRenderer.removeListener('project:adoptionProgress', handle) }
+    },
+    cancelAdoption: id => invoke('project:cancelAdoption', id),
     adoptExisting: (input: ExistingProjectAdoptInput) => invoke('project:adoptExisting', input),
     current: () => invoke('project:current'),
+    listChildren: (projectPath: string, relative: string) => invoke('project:listChildren', projectPath, relative),
     listFiles: (projectPath?: string) => invoke('project:listFiles', projectPath),
     listImageAssets: () => invoke('project:listImageAssets'),
-    readImageAsset: (relativePath: string, projectPath?: string) => invoke('project:readImageAsset', relativePath, projectPath),
+    readImageAsset: (relativePath, projectPath, rendition) => invoke('project:readImageAsset', relativePath, projectPath, rendition),
     readModelAsset: (relativePath: string, projectPath: string) => invoke('project:readModelAsset', relativePath, projectPath),
     readFile: (relativePath: string, projectPath?: string) => invoke('project:readFile', relativePath, projectPath),
     writeFile: (relativePath: string, content: string, projectPath?: string) => invoke('project:writeFile', relativePath, content, projectPath),
@@ -311,6 +335,8 @@ const api: ModMindApi = {
     deletePathPermanent: (relativePath: string, projectPath?: string) => invoke('project:deletePathPermanent', relativePath, projectPath),
     deleteWorkbenchData: (relativePath: string, projectPath?: string) => invoke('project:deleteWorkbenchData', relativePath, projectPath),
     reveal: (relativePath?: string, projectPath?: string) => invoke('project:reveal', relativePath, projectPath),
+    buildArtifacts: projectPath => invoke('project:buildArtifacts', projectPath),
+    fileLinkAction: (projectPath, target, action) => invoke('project:fileLinkAction', projectPath, target, action),
     hasExportArtifact: (projectPath?: string) => invoke('project:hasExportArtifact', projectPath),
     exportArtifact: (input?: { existing: true; projectPath: string }) => invoke('project:exportArtifact', input),
     prepareIde: () => invoke('project:prepareIde'),
@@ -640,7 +666,9 @@ const api: ModMindApi = {
     saveView: (projectPath: string, conversationId: string, generation: number, view: ConversationDocument['view'], title?: string) => invoke('conversations:saveView', projectPath, conversationId, generation, view, title),
     saveProjection: (projectPath: string, conversationId: string, generation: number, view: ConversationDocument['view'], title?: string) => invoke('conversations:saveProjection', projectPath, conversationId, generation, view, title),
     replaceView: (projectPath: string, conversationId: string, generation: number, view: ConversationDocument['view']) => invoke('conversations:replaceView', projectPath, conversationId, generation, view),
+    recentReplyRate: (projectPath: string, conversationId: string) => invoke('conversations:recentReplyRate', projectPath, conversationId),
     eventsSince: (projectPath: string, conversationId: string, generation: number, afterSequence?: number, limit?: number) => invoke('conversations:eventsSince', projectPath, conversationId, generation, afterSequence, limit),
+    saveShare: (title: string, markdown: string) => invoke('conversations:saveShare', title, markdown),
     fork: (projectPath: string, input: ConversationForkInput) => invoke('conversations:fork', projectPath, input),
     archive: (projectPath: string, conversationId: string, archived: boolean) => invoke('conversations:archive', projectPath, conversationId, archived),
     rename: (projectPath: string, conversationId: string, title: string) => invoke('conversations:rename', projectPath, conversationId, title),
@@ -738,6 +766,7 @@ const api: ModMindApi = {
     }
   },
   minecraft: {
+    localLauncher: (project, action) => invoke('minecraft:localLauncher', project, action),
     playerTest: (projectPath: string, category: 'session' | 'observe' | 'action' | 'capture' | 'scenario', input: Record<string, unknown>) => invoke('minecraft:playerTest', projectPath, category, input),
     getState: () => invoke('minecraft:getState'),
     prepare: () => invoke('minecraft:prepare'),
@@ -867,6 +896,7 @@ const api: ModMindApi = {
     context: (surface, projectPath) => invoke('studios:context', surface, projectPath)
   },
   featurePlugins: {
+    initialNavigation: bootstrap.navigation,
     store: () => invoke('feature-plugins:store'),
     refreshStore: () => invoke('feature-plugins:refreshStore'),
     installOfficial: (id: string) => invoke('feature-plugins:installOfficial', id),

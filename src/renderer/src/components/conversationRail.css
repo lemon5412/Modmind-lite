@@ -1,3 +1,49 @@
+/* Conversation context menu, scoped to the Lite sidebar. */
+.app-body .mm-navigation .context-list.thread-context-shell,
+.app-body .mm-navigation .thread-context-sub {
+  width: 184px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--raised);
+  box-shadow: 0 5px 16px color-mix(in srgb, var(--theme-shadow) 12%, transparent);
+}
+.app-body .mm-navigation .context-list.thread-context-shell { overflow-x: hidden; }
+.app-body .mm-navigation .thread-context-sub {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  color: var(--text);
+  z-index: 1;
+  width: min(224px, calc(100vw - 16px));
+  max-height: calc(100vh - 12px);
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+.app-body .mm-navigation .thread-context-shell .thread-context-menu button {
+  display: grid;
+  grid-template-columns: 16px minmax(0,1fr) 14px;
+  width: 100%;
+  white-space: nowrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 20px;
+}
+.app-body .mm-navigation .thread-context-shell .thread-context-menu button.danger { color: var(--theme-danger); }
+.app-body .mm-navigation .thread-context-menu button[aria-expanded=true] { background: var(--hover); }
+.thread-context-menu button > :last-child:not(span) { justify-self: end; }
+.thread-context-menu button span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.thread-context-menu kbd, .thread-context-menu svg:last-child:not(:first-child) { color: var(--muted); font: inherit; font-size: 11px; }
+.thread-context-menu button[data-divider] { position: relative; margin-top: 9px; }
+.thread-context-menu button[data-divider]::before { content: ''; position: absolute; top: -5px; inset-inline: 6px; border-top: 1px solid var(--line); pointer-events: none; }
+.thread-section-title { padding: 8px 10px 3px 24px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.thread-row[data-unread] .truncate { font-weight: 650; }
+.thread-unread-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--theme-accent); }
 /* Geometry and states from prototypes/modmind-sidebar.html. Keep selectors local to the desktop navigation. */
 .app-body .mm-navigation {
   display: contents;
@@ -47,7 +93,7 @@
   h2 {
     margin: 0;
   }
-  svg {
+  svg:not(:where(.account-quota-ring)) {
     display: block;
     width: 16px;
     height: 16px;
@@ -106,7 +152,7 @@
     height: 40px;
     border-radius: 7px;
   }
-  .rail-button svg {
+  .rail-button svg:not(.account-quota-ring) {
     width: 19px;
     height: 19px;
     stroke-width: 1.75;
@@ -618,6 +664,171 @@
     .thread-row {
       font-size: 12px;
     }
+  }
+}
+.app-body .mm-navigation.lite-chat-navigation {
+  --rail-width: 52px;
+  --thread-width: clamp(218px, 22vw, 282px);
+  --panel: color-mix(in srgb, var(--theme-surface) 82%, var(--theme-raised));
+  --line: color-mix(in srgb, var(--theme-text) 10%, var(--panel));
+  --selected: color-mix(in srgb, var(--theme-text) 8%, var(--panel));
+  .tool-rail {
+    padding-block: 8px;
+  }
+  .rail-button {
+    width: 36px;
+    height: 36px;
+    border-radius: 9px;
+  }
+  .rail-footer {
+    display: grid;
+    justify-items: center;
+    gap: 6px;
+  }
+  .panel-head {
+    min-height: 45px;
+    padding: 7px 10px 2px 8px;
+  }
+  .surface-picker-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-right: auto;
+    padding: 3px 8px;
+    border-radius: 8px;
+    font-size: 17px;
+    font-weight: 650;
+    line-height: 26px;
+  }
+  .surface-picker-trigger svg {
+    width: 13px;
+    height: 13px;
+    color: var(--muted);
+  }
+  .surface-picker-trigger:is(:hover, [aria-expanded='true']),
+  .new-chat:hover, .more-threads:hover {
+    background: var(--hover);
+  }
+  .new-chat {
+    display: flex;
+    align-items: center;
+    flex: none;
+    gap: 10px;
+    margin: 1px 8px 6px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    text-align: left;
+  }
+  .new-chat svg, .archive-switch svg {
+    width: 15px;
+    height: 15px;
+  }
+  .projects-caption {
+    flex: none;
+    padding: 10px 16px 5px;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 550;
+  }
+  .thread-scroll {
+    min-height: 0;
+    padding: 4px 8px 8px;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--theme-text) 16%, transparent) transparent;
+  }
+  .installed-shortcuts { min-height: 0; margin: 2px 8px; flex: 0 1 auto; }
+  .installed-shortcuts summary {
+    padding: 5px 8px; border-radius: 6px; cursor: pointer; color: var(--muted); font-size: 12px;
+  }
+  .installed-shortcuts nav { max-height: min(29vh, 228px); overflow-y: auto; scrollbar-width: thin; }
+  .installed-shortcuts button {
+    display: flex; gap: 9px; align-items: center; padding: 5px 9px; width: 100%;
+    text-align: left; min-height: 30px; border-radius: 7px;
+  }
+  .installed-shortcuts svg { width: 15px; height: 15px; color: var(--muted); }
+  .installed-shortcuts small { margin-left: auto; color: var(--muted); }
+  .installed-shortcuts :is(button, summary):hover { background: var(--hover); }
+  .installed-shortcuts button[aria-current='page'] { background: var(--selected); }
+  .project-group { margin: 0 0 15px; }
+  .group-head {
+    grid-template-columns: 16px minmax(0, 1fr);
+    gap: 8px;
+    min-height: 31px;
+    padding-left: 8px;
+    font-weight: 500;
+  }
+  .session-line {
+    margin-left: 0;
+  }
+  .session-line .thread-row {
+    min-height: 30px;
+    margin: 0;
+    padding-left: 32px;
+    border-radius: 9px;
+  }
+  .session-line:is(:hover, :focus-within) .thread-row[aria-current='true'] {
+    background: var(--selected);
+  }
+  .thread-empty {
+    padding: 4px 8px;
+    color: var(--muted);
+  }
+  .project-group .thread-empty, .more-threads {
+    padding: 4px 8px 4px 32px;
+    line-height: 22px;
+  }
+  .more-threads {
+    width: 100%;
+    border-radius: 8px;
+    text-align: left;
+    color: var(--muted);
+  }
+  .panel-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 6px 9px 8px;
+  }
+  .archive-switch {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 6px 8px;
+  }
+  .sidebar-toggle {
+    border-radius: 8px;
+  }
+  .surface-menu {
+    max-height: calc(100vh - 62px);
+    width: min(242px, calc(100vw - 68px));
+    padding: 4px;
+    border-radius: 15px;
+    box-shadow: 0 4px 15px color-mix(in srgb, var(--theme-shadow) 10%, transparent);
+  }
+  .surface-menu button {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    width: 100%;
+    min-height: 50px;
+    padding: 6px 10px;
+    border-radius: 10px;
+    text-align: left;
+    line-height: 19px;
+  }
+  .surface-menu small {
+    display: block;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .surface-menu button:is(:hover, :focus-visible) {
+    background: var(--hover);
+  }
+  @media (max-width: 700px) {
+    --rail-width: 44px;
+    --thread-width: 182px;
   }
 }
 .rail-context {

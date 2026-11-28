@@ -117,7 +117,6 @@
 .app-shell .agent-workbench-actions { flex: 0 0 auto; }
 .agent-workbench-actions .agent-icon-button { border-radius: 6px; }
 .agent-header-export { display: inline-flex; }
-.agent-conversation[data-top-fade] { mask-image: linear-gradient(to bottom, transparent, currentColor 16px); }
 .app-shell .modpack-mod-list-summary { display: flex; flex-wrap: wrap; gap: 10px 24px; padding: 12px 20px; }
 .app-shell .modpack-mod-list-summary > div { display: flex; align-items: center; gap: 8px; min-height: 0; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 .app-shell .modpack-mod-list-summary > div > svg { display: none; }

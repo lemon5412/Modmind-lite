@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream, promises as fs } from 'node:fs'
 import type { Stats } from 'node:fs'
 import type { ConversationEventRecord } from '../shared/types'
+import { expandJournalLine } from './conversationJournalCodec'
 import { isMissingFileError } from './fileLockRetry'
 
 // Derived data only. The JSONL files remain the source of truth, including events
@@ -218,7 +219,7 @@ export class ConversationJournalIndex {
             && parsed.blocks.every(block => {
               const valid = Number.isSafeInteger(block.start) && block.start === end && Number.isSafeInteger(block.end)
                 && block.end > block.start && block.end <= stat.size
-                && Number.isSafeInteger(block.lines) && block.lines > 0 && block.lines <= BLOCK_LINES
+                && Number.isSafeInteger(block.lines) && block.lines > 0 && block.lines < BLOCK_LINES + 128
                 && Number.isSafeInteger(block.min) && Number.isSafeInteger(block.max) && block.min >= 0 && block.max >= block.min
                 && (block.generation === null || Number.isSafeInteger(block.generation))
                 && (block.conversationId === null || typeof block.conversationId === 'string')
@@ -281,10 +282,11 @@ export class ConversationJournalIndex {
     let start = 0, position = 0, lines = 0, block: Block | undefined
     let pending: Buffer = Buffer.alloc(0)
     const consume = (raw: Buffer, end: number): void => {
-      const event = journalEvent(raw.toString('utf8'))
-      if (!block) block = { start, end, lines: 0, min: Number.MAX_SAFE_INTEGER, max: 0, generation: event?.generation ?? null, conversationId: event?.conversationId ?? null }
-      block.end = end; block.lines += 1
-      if (event) {
+      const events = expandJournalLine(raw.toString('utf8')).map(journalEvent)
+      if (!events.length) events.push(null)
+      if (!block) block = { start, end, lines: 0, min: Number.MAX_SAFE_INTEGER, max: 0, generation: events[0]?.generation ?? null, conversationId: events[0]?.conversationId ?? null }
+      block.end = end; block.lines += events.length
+      for (const event of events) if (event) {
         block.min = Math.min(block.min, event.sequence); block.max = Math.max(block.max, event.sequence)
         if (block.generation !== event.generation) block.generation = null
         if (block.conversationId !== event.conversationId) block.conversationId = null
@@ -294,7 +296,8 @@ export class ConversationJournalIndex {
         const hash = eventKey(event.eventId, event.conversationId, event.generation)
         seen.set(hash, Math.max(seen.get(hash) ?? 0, event.sequence))
       }
-      if (++lines >= BLOCK_LINES) {
+      lines += events.length
+      if (lines >= BLOCK_LINES) {
         // Invalid-only blocks must still cover the file, but never match a query.
         if (block.min === Number.MAX_SAFE_INTEGER) block.min = block.max = 0
         blocks.push(block); start = end; lines = 0; block = undefined
@@ -369,10 +372,11 @@ export class ConversationJournalIndex {
     let start = baseOffset, offset = 0, count = 0, block: Block | undefined
     while (offset < buffer.length) {
       const newline = buffer.indexOf(10, offset), end = newline < 0 ? buffer.length : newline + 1
-      const event = journalEvent(buffer.subarray(offset, newline < 0 ? end : newline).toString('utf8'))
-      if (!block) block = { start, end: baseOffset + end, lines: 0, min: Number.MAX_SAFE_INTEGER, max: 0, generation: event?.generation ?? null, conversationId: event?.conversationId ?? null }
-      block.end = baseOffset + end; block.lines += 1
-      if (event) {
+      const events = expandJournalLine(buffer.subarray(offset, newline < 0 ? end : newline).toString('utf8')).map(journalEvent)
+      if (!events.length) events.push(null)
+      if (!block) block = { start, end: baseOffset + end, lines: 0, min: Number.MAX_SAFE_INTEGER, max: 0, generation: events[0]?.generation ?? null, conversationId: events[0]?.conversationId ?? null }
+      block.end = baseOffset + end; block.lines += events.length
+      for (const event of events) if (event) {
         block.min = Math.min(block.min, event.sequence); block.max = Math.max(block.max, event.sequence)
         if (block.generation !== event.generation) block.generation = null
         if (block.conversationId !== event.conversationId) block.conversationId = null
@@ -383,7 +387,8 @@ export class ConversationJournalIndex {
         overlay.set(hash, Math.max(overlay.get(hash) ?? 0, event.sequence))
       }
       offset = end
-      if (++count >= BLOCK_LINES) {
+      count += events.length
+      if (count >= BLOCK_LINES) {
         if (block.min === Number.MAX_SAFE_INTEGER) block.min = block.max = 0
         blocks.push(block); start = block.end; count = 0; block = undefined
       }
@@ -445,7 +450,7 @@ export class ConversationJournalIndex {
           if (!bytesRead) throw new Error('Conversation journal changed during a page read')
           offset += bytesRead
         }
-        for (const line of buffer.toString('utf8').split('\n')) {
+        for (const line of buffer.toString('utf8').split('\n').flatMap(expandJournalLine)) {
           const event = journalEvent(line)
           if (!event || event.conversationId !== conversationId || event.generation !== generation || event.sequence <= afterSequence) continue
           if (event.sequence < latestVersion(event.eventId)) continue

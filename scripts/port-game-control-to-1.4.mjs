@@ -5,7 +5,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import ts from 'typescript'
 
 // Narrow backport, preserving the target branch's unrelated working changes.
-const sourceRoot = process.cwd(), target = path.resolve(process.argv[2] || 'D:/Codex/UserData/worktrees/modmind-1-4-14/modmind')
+if (!process.argv[2]) throw new Error('Pass the target 1.4 checkout as the first argument')
+const sourceRoot = process.cwd(), target = path.resolve(process.argv[2])
 if (execFileSync('git', ['branch', '--show-current'], { cwd: target, encoding: 'utf8' }).trim() !== '1.4') throw new Error('Expected the existing 1.4 checkout')
 const backup = path.join(target, 'test-results/game-control-port-baseline', String(Date.now())); await fs.mkdir(backup, { recursive: true })
 const manifest = []

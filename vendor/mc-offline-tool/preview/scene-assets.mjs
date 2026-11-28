@@ -50,7 +50,7 @@ const nsOf = (id) => id.split(':', 1)[0]
 const withNs = (v, ns) => (v.includes(':') ? v : `${ns}:${v}`)
 
 /** 自动找一个可用实例：versions 下"含 mods/ 且有客户端 jar"的目录，优先 GregTech */
-// ★ B2：默认值改走解析器（原来是写死的 'E:/mc/.minecraft'）。
+// ★ B2：默认值改走解析器（原来是写死的 '<minecraft-directory>'）。
 //   默认参数是**每次调用时**求值的 ⇒ 这里必须调函数、不能缓存成常量。
 export function findInstanceDir(mcDir = mcRoot()) {
   const versions = path.join(mcDir, 'versions')

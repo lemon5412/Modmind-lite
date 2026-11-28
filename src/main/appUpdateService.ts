@@ -5,7 +5,8 @@ import { createServer } from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
-import { autoUpdater, type AppUpdater } from 'electron-updater'
+import { createRequire } from 'node:module'
+import type { AppUpdater } from 'electron-updater'
 import type { AppUpdateState, AppVersionCheckResult } from '../shared/types'
 import { decideAppUpdate } from './appUpdatePolicy'
 import { downloadActivities } from './downloadActivityService'
@@ -76,7 +77,7 @@ export class AppUpdateService {
   private installAfterDownload = false
 
   constructor(private readonly options: AppUpdateServiceOptions) {
-    this.updater = options.updater ?? autoUpdater
+    this.updater = options.updater ?? (createRequire(import.meta.url)('electron-updater') as typeof import('electron-updater')).autoUpdater
     this.state = { phase: 'idle', currentVersion: options.currentVersion }
     this.updater.autoDownload = false
     this.updater.autoInstallOnAppQuit = false

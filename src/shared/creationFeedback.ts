@@ -74,6 +74,14 @@ export interface CreationRequirement {
   author: 'user' | 'assistant'
 }
 export interface CreationLogRecord { id: string; source: string; createdAt: string; digest: LogDigest }
+export interface BuildArtifactLink {
+  id: string
+  turnId: string
+  runId?: string
+  path: string
+  sha256: string
+  size?: number
+}
 export interface CreationBuild { id: string; taskId?: string; runId?: string; path: string; sha256?: string; createdAt: string; configurationHash: string; sourceHash?: string; status: 'running' | 'built' | 'failed' | 'cancelled' | 'stale'; detail?: string }
 export interface CreationCheck { id: string; buildId?: string; sessionId?: string; stage: 'startup' | 'joined' | 'interaction' | 'visual' | 'user'; passed: boolean; detail: string; createdAt: string; evidenceId?: string }
 export const creationBlockerKinds = ['user-input', 'authorization', 'external-service', 'verification-failure', 'project-boundary'] as const

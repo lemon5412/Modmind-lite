@@ -144,7 +144,7 @@ describe('device integration protocol', () => {
   })
 
   it.each([200, 403])('redacts and bounds reflected metadata and lease errors (HTTP %s)', async status => {
-    const apiKey = 'opaque-chat-secret', routingToken = 'opaque-routing-secret', ephemeral = 'sk-unknown-ephemeral-key'
+    const apiKey = 'opaque-chat-secret', routingToken = 'opaque-routing-secret', ephemeral = ('sk-' + 'x'.repeat(21))
     const message = `${routingToken} ${apiKey} ${ephemeral} ${'details '.repeat(2000)}`
     const fetcher = vi.fn(async () => jsonResponse({ success: false, message }, status))
     const metadata = await queryDeviceImageProvider('https://site.example.com', routingToken, new AbortController().signal, fetcher, [apiKey]).catch(error => error as Error)

@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, Download, History, LoaderCircle, RefreshCw, RotateCcw } from 'lucide-react'
-import type { AppUpdateState } from '../../../shared/types'
+import type { AppUpdateState, AppVersionCheckResult } from '../../../shared/types'
+import { liteEdition } from '../../../shared/edition'
 import type { AppChangelogSnapshot } from '../../../shared/appChangelog'
 import './app-maintenance-settings.css'
 import ReinstallConfirmDialog from './ReinstallConfirmDialog'
 
-export default function AppMaintenanceSettings({ onOpenChangelog }: { onOpenChangelog: (snapshot: AppChangelogSnapshot) => void }): React.JSX.Element {
+export default function AppMaintenanceSettings({ onOpenChangelog, onPortableUpdate }: { onOpenChangelog: (snapshot: AppChangelogSnapshot) => void; onPortableUpdate: (result: AppVersionCheckResult) => void }): React.JSX.Element {
   const [state, setState] = useState<AppUpdateState>({ phase: 'idle', currentVersion: '' })
   const [action, setAction] = useState<'check' | 'update' | 'reinstall' | null>(null)
   const [feedback, setFeedback] = useState('')
@@ -34,6 +35,9 @@ export default function AppMaintenanceSettings({ onOpenChangelog }: { onOpenChan
       if (next === 'check') {
         const result = await window.modmind.app.checkForUpdates()
         if (!result) throw new Error('暂时无法检查更新，请检查网络后重试。')
+        if (result.portableRelease === 'unpublished') { setFeedback('GitHub 上暂未发布正式版'); return }
+        if (result.updateAvailable && result.portableRelease === 'missing-asset') { setFeedback(`已发布 ${result.latestVersion}，Windows 便携包尚未上传`); return }
+        if (result.updateAvailable && result.portableRelease === 'ready') onPortableUpdate(result)
         setFeedback(result.upgradeToStable20 ? '可升级到 ModMind ' + result.latestVersion + ' 正式版' : result.updateAvailable ? '发现新版本 ' + result.latestVersion : '当前已是最新版')
       } else if (next === 'update') {
         setState(await window.modmind.app.updateNow())
@@ -76,17 +80,17 @@ export default function AppMaintenanceSettings({ onOpenChangelog }: { onOpenChan
     <div className="settings-heading"><h2>版本与更新</h2></div>
     <div className="app-maintenance-settings">
       <div className="app-maintenance-row">
-        <span className="app-maintenance-version">ModMind {state.currentVersion || '—'}</span>
+        <span className="app-maintenance-version">ModMind {liteEdition ? '极速版 ' : ''}{state.currentVersion || '—'}</span>
         <div className="settings-button-group">
-          <button className="secondary-button compact" type="button" aria-busy={loadingChangelog} onClick={() => {
+          {liteEdition ? <a className="secondary-button compact" href="https://github.com/lemon5412/Modmind-lite/releases" target="_blank" rel="noreferrer"><History size={14} />GitHub Releases</a> : <button className="secondary-button compact" type="button" aria-busy={loadingChangelog} onClick={() => {
             if (loadingChangelog) return
             setLoadingChangelog(true)
             void window.modmind.app.getChangelog().then(snapshot => onOpenChangelog({ ...snapshot, automatic: false }))
               .catch(() => setFeedback('更新日志暂时无法读取，请重试。')).finally(() => setLoadingChangelog(false))
-          }}><History size={14} />更新日志</button>
+          }}><History size={14} />更新日志</button>}
           <button className="secondary-button compact" type="button" disabled={busy} onClick={() => void run('check')}>{action === 'check' ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />}检查更新</button>
-          <button className="primary-button compact" type="button" disabled={busy} onClick={() => void run('update')}>{action === 'update' || (busy && state.operation !== 'reinstall' && action !== 'check') ? <LoaderCircle className="spin" size={14} /> : <Download size={14} />}一键更新</button>
-          <button className="secondary-button compact" type="button" disabled={busy} onClick={() => void requestReinstall()}>{action === 'reinstall' || (busy && state.operation === 'reinstall') ? <LoaderCircle className="spin" size={14} /> : <RotateCcw size={14} />}重装</button>
+          {!liteEdition && <><button className="primary-button compact" type="button" disabled={busy} onClick={() => void run('update')}>{action === 'update' || (busy && state.operation !== 'reinstall' && action !== 'check') ? <LoaderCircle className="spin" size={14} /> : <Download size={14} />}一键更新</button>
+          <button className="secondary-button compact" type="button" disabled={busy} onClick={() => void requestReinstall()}>{action === 'reinstall' || (busy && state.operation === 'reinstall') ? <LoaderCircle className="spin" size={14} /> : <RotateCcw size={14} />}重装</button></>}
         </div>
       </div>
       {status && <p className="app-maintenance-status" role="status" aria-live="polite">{state.phase === 'up-to-date' && !feedback && <Check size={15} aria-hidden="true" />}{status}</p>}

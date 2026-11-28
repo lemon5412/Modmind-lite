@@ -1,3 +1,7 @@
+import { liteEdition } from './edition'
+
+export const approvalModeLocation = liteEdition ? '工作台输入栏 → 权限菜单' : '设置 → 执行审批 → 工作台审批模式'
+
 export type AgentApprovalMode = 'auto-review' | 'manual' | 'yolo'
 
 export type AgentApprovalDecision = 'allow' | 'allow-session' | 'deny'

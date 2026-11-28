@@ -1,3 +1,4 @@
+import { liteEdition } from '../shared/edition'
 import { createServer, type Server } from 'node:http'
 import { LinkApi } from './linkApi'
 
@@ -68,6 +69,7 @@ export class LinkNativeLogin {
       this.redirect = `http://127.0.0.1:${(server.address() as { port: number }).port}/link/callback`
     } catch {
       // Falling back keeps one pending flow; a retry re-attempts the loopback port.
+      if (liteEdition) throw new Error('无法启动本机登录回调，请检查本机网络后重试')
       this.redirect = LINK_APP_REDIRECT
     }
     return this.redirect

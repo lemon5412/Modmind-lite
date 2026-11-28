@@ -8,7 +8,10 @@ import { Readable } from 'node:stream'
 import * as lockfile from 'proper-lockfile'
 import type { ConversationEventRecord, WorkbenchDataReadResult, WorkbenchDataWriteResult } from '../shared/types'
 import { isMissingFileError, retryTransientFileLock } from './fileLockRetry'
-import { ConversationJournalIndex, conversationEventVersionKey } from './conversationJournalIndex'
+import { ReadableWorkbenchJournal } from './readableWorkbenchJournal'
+import { compactLegacyJournal } from './compactConversationJournal'
+import { compactJournalLines, expandJournalLine, packReplayLines } from './conversationJournalCodec'
+import { ConversationJournalIndex, conversationEventVersionKey, journalEvent } from './conversationJournalIndex'
 import { validateLargeWorkbenchJson } from './workbenchJsonValidation'
 import { withProjectMutation } from './projectMutation'
 
@@ -169,14 +172,16 @@ async function withJournalLock<T>(target: string, operation: () => Promise<T>): 
   try { return await operation() } finally { await release().catch(() => undefined) }
 }
 
-async function appendDurable(target: string, content: string, indexed?: ConversationJournalIndex): Promise<void> {
+async function appendDurable(target: string, content: string, indexed?: ConversationJournalIndex, compact = false, endOfTurn = false, display?: { prepare: () => Promise<void>; update: () => Promise<void> }): Promise<void> {
   await fs.mkdir(path.dirname(target), { recursive: true })
   await withJournalLock(target, async () => {
+    await display?.prepare()
+    if (compact) await compactLegacyJournal(target, endOfTurn)
     const handle = await fs.open(target, 'a+', 0o600)
     try {
       const before = await handle.stat()
       // A torn last line must not swallow the next successfully committed event.
-      let addition = content
+      let addition = !before.size && compact ? '{"journalFormat":2}\n' + content : content
       if (before.size) {
         const last = Buffer.allocUnsafe(1)
         await handle.read(last, 0, 1, before.size - 1)
@@ -188,6 +193,7 @@ async function appendDurable(target: string, content: string, indexed?: Conversa
     } finally {
       await handle.close()
     }
+    await display?.update()
   })
   await syncDirectory(path.dirname(target))
 }
@@ -264,6 +270,8 @@ export class WorkbenchDataStore {
   private readonly lanes = new Map<string, WriteLane>()
   private readonly revisions = new Map<string, number>()
   private readonly journalLanes = new Map<string, Promise<unknown>>()
+  private readonly journalMaintenance = new Map<string, Promise<void>>()
+  private readonly readable = new ReadableWorkbenchJournal()
   private readonly journalIndex = new ConversationJournalIndex()
   private readonly readCache = new Map<string, { fingerprint: string; result: WorkbenchDataReadResult; bytes: number }>()
   private readonly snapshotNames = new Map<string, string>()
@@ -274,14 +282,50 @@ export class WorkbenchDataStore {
     private readonly diagnostic: WorkbenchStoreDiagnostic = () => undefined
   ) {}
 
-  private journalRoots(projectPath: string, relativePath: string): { project: string; mirror: string; compatibility: string } {
+  private journalRoots(projectPath: string, relativePath: string): { project: string; mirror: string; compatibility: string; visible: string } {
     const projectIdentity = sha256(normalizedProjectIdentity(projectPath)).slice(0, 24)
     const label = path.posix.basename(relativePath, '.jsonl')
     return {
-      project: path.join(projectPath, '.modmind', 'workbench-journal', label),
+      project: path.join(projectPath, '.modmind', 'workbench-store', 'journals', label),
+      visible: path.join(projectPath, '.modmind', 'workbench-journal', label, 'events.jsonl'),
       mirror: path.join(this.userDataPath, 'workbench-journal', projectIdentity, label),
       compatibility: path.join(projectPath, ...relativePath.split('/'))
     }
+  }
+
+  prepareProjectJournals(project: string): Promise<void> {
+    const prior = this.journalMaintenance.get(project)
+    if (prior) return prior
+    const operation = (async () => {
+      const root = path.join(project, '.modmind', 'workbench-journal')
+      const directories = await fs.readdir(root, { withFileTypes: true }).catch(error => { if (!isMissingFileError(error)) throw error; return [] })
+      for (const dir of directories) {
+        if (!dir.isDirectory() || !/^[a-z0-9][\w-]{0,127}$/iu.test(dir.name)) continue
+        const roots = this.journalRoots(project, '.modmind/conversations-v3/' + dir.name + '.jsonl')
+        const target = path.join(roots.project, 'events.jsonl')
+        await this.withJournalReplica(target, roots, async () => {
+          try { await fs.access(roots.visible) } catch (error) {
+            if (!isMissingFileError(error)) throw error
+            try { await this.readable.sync(target, roots.visible) } catch (missing) { if (!isMissingFileError(missing)) throw missing }
+          }
+        })
+      }
+    })()
+    this.journalMaintenance.set(project, operation)
+    return operation.finally(() => this.journalMaintenance.delete(project))
+  }
+
+  private withJournalReplica<T>(target: string, roots: ReturnType<WorkbenchDataStore['journalRoots']>, read: () => Promise<T>): Promise<T> {
+    return withJournalLock(target, async () => {
+      if (target === path.join(roots.project, 'events.jsonl')) await this.prepareReadable(target, roots.visible)
+      return read()
+    })
+  }
+
+  private async prepareReadable(target: string, visible: string): Promise<void> {
+    try { await fs.stat(target); return } catch (error) { if (!isMissingFileError(error)) throw error }
+    try { await fs.stat(visible) } catch (error) { if (isMissingFileError(error)) return; throw error }
+    await withJournalLock(visible, () => this.readable.migrate(target, visible))
   }
 
   appendJournal(projectPath: string, relativePath: string, line: string): Promise<{ durability: 'redundant' | 'degraded'; copies: { project: boolean; mirror: boolean; compatibility: boolean } }> {
@@ -292,11 +336,26 @@ export class WorkbenchDataStore {
     const previous = this.journalLanes.get(laneKey) ?? Promise.resolve()
     const current = previous.catch(() => undefined).then(async () => {
       const roots = this.journalRoots(path.resolve(projectPath), key)
+      const compact = !key.endsWith('/index-updates.jsonl')
+      const rows = line.slice(0, -1).split('\n')
+      const endOfTurn = compact && rows.some(row => {
+        if (!row.includes('"stage":"complete"') && !row.includes('"stage":"error"')) return false
+        const event = journalEvent(row)
+        return event?.kind === 'progress' && ['complete', 'error'].includes((event.payload as { stage: string })?.stage)
+      })
+      const blocks = compact ? compactJournalLines(rows) : rows
+      const stored = compact ? blocks.join('\n') + '\n' : line
+      const replay = compact ? await packReplayLines(blocks) : line
       const copies = { project: false, mirror: false, compatibility: false }
       const results = await Promise.allSettled([
-        appendDurable(path.join(roots.project, 'events.jsonl'), line, this.journalIndex).then(() => 'project' as const),
-        appendDurable(path.join(roots.mirror, 'events.jsonl'), line, this.journalIndex).then(() => 'mirror' as const),
-        appendDurable(roots.compatibility, line, this.journalIndex).then(() => 'compatibility' as const)
+        appendDurable(path.join(roots.project, 'events.jsonl'), replay, this.journalIndex, compact, false, {
+          prepare: () => this.prepareReadable(path.join(roots.project, 'events.jsonl'), roots.visible),
+          update: () => this.readable.sync(path.join(roots.project, 'events.jsonl'), roots.visible).catch(error => {
+            this.diagnostic({ level: 'warning', operation: 'write-readable-journal', message: '可读日志暂未更新，下次写入时重试', error })
+          })
+        }).then(() => 'project' as const),
+        appendDurable(path.join(roots.mirror, 'events.jsonl'), replay, this.journalIndex, compact, false).then(() => 'mirror' as const),
+        appendDurable(roots.compatibility, stored, this.journalIndex, compact, endOfTurn).then(() => 'compatibility' as const)
       ])
       const errors: unknown[] = []
       for (const result of results) {
@@ -323,10 +382,10 @@ export class WorkbenchDataStore {
     const unique = new Set<string>()
     const failures: unknown[] = []
     for (const target of targets) {
-      await withJournalLock(target, () => retryTransientFileLock(async () => {
+      await this.withJournalReplica(target, roots, () => retryTransientFileLock(async () => {
         const input = createReadStream(target, { encoding: 'utf8' })
         const reader = createInterface({ input, crlfDelay: Infinity })
-        try { for await (const line of reader) if (line.trim()) unique.add(`${line}\n`) }
+        try { for await (const line of reader) if (line.trim()) for (const row of expandJournalLine(line)) unique.add(`${row}\n`) }
         finally { reader.close(); input.destroy() }
       })).catch((error) => { if (!isMissingFileError(error)) failures.push(error) })
     }
@@ -410,7 +469,7 @@ export class WorkbenchDataStore {
     await this.journalLanes.get(`${this.laneKey(projectPath, key)}\njournal`)
     const roots = this.journalRoots(path.resolve(projectPath), key)
     const results = await Promise.allSettled([path.join(roots.project, 'events.jsonl'), path.join(roots.mirror, 'events.jsonl'), roots.compatibility]
-      .map(target => withJournalLock(target, () => read(target))))
+      .map(target => this.withJournalReplica(target, roots, () => read(target))))
     const values: T[] = []
     for (const result of results) if (result.status === 'fulfilled') values.push(result.value)
     const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
@@ -426,7 +485,10 @@ export class WorkbenchDataStore {
       const roots = this.journalRoots(path.resolve(projectPath), key)
       for (const target of [path.join(roots.project, 'events.jsonl'), path.join(roots.mirror, 'events.jsonl'), roots.compatibility]) this.journalIndex.clear(target)
       await Promise.allSettled([
-        withJournalLock(path.join(roots.project, 'events.jsonl'), () => fs.rm(roots.project, { recursive: true, force: true })),
+        withJournalLock(path.join(roots.project, 'events.jsonl'), async () => {
+          await fs.rm(roots.project, { recursive: true, force: true })
+          await fs.rm(path.dirname(roots.visible), { recursive: true, force: true })
+        }),
         withJournalLock(path.join(roots.mirror, 'events.jsonl'), () => fs.rm(roots.mirror, { recursive: true, force: true })),
         withJournalLock(roots.compatibility, async () => {
           await fs.rm(roots.compatibility, { force: true })

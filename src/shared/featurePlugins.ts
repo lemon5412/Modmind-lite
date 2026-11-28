@@ -119,7 +119,17 @@ export interface FeaturePluginRuntime {
   stopForSignal?: (signal: AbortSignal) => void | Promise<void>
   isBusy?: () => boolean
 }
+export interface FeatureNavigationEntry {
+  pluginId: string
+  enabled: boolean
+  kind: 'page' | 'studio' | 'package'
+  id: string
+  label: string
+  icon?: string
+}
+
 export interface FeaturePluginApi {
+  initialNavigation: readonly FeatureNavigationEntry[]
   store: () => Promise<import('./featureStore').FeatureStoreSnapshot>
   refreshStore: () => Promise<import('./featureStore').FeatureStoreSnapshot>
   installOfficial: (id: string) => Promise<FeaturePluginRecord[]>

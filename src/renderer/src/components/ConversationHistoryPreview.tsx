@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { X } from 'lucide-react'
+import { Minus, RefreshCw, Square, X } from 'lucide-react'
 import { reportClientFailure } from '../lib/clientFailure'
 import { readConversationHistory, readWorkbenchHistoryWindow } from '../conversationHistory'
 import { replayInspirationEventsAsync } from '../inspirationOutput'
@@ -12,10 +12,11 @@ import { ReplyMarkdown } from './ReplyImages'
 export type HistoryPreviewTarget = { id: string; title: string }
 type HistoryPreviewMessage = { id: string; role: 'user' | 'assistant'; content: string; time?: string }
 
-export default function ConversationHistoryPreview({ projectPath, surface, target, onClose }: {
+export default function ConversationHistoryPreview({ projectPath, surface, target, onClose, standalone = false }: {
   projectPath: string
   surface: 'workspace' | 'inspiration'
   target: HistoryPreviewTarget
+  standalone?: boolean
   onClose: () => void
 }): React.JSX.Element {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -30,9 +31,10 @@ export default function ConversationHistoryPreview({ projectPath, surface, targe
   const { id, title } = target
   useEffect(() => {
     const element = dialog.current
-    element?.showModal()
+    if (standalone) element?.show()
+    else element?.showModal()
     return () => { element?.close() }
-  }, [])
+  }, [standalone])
   useEffect(() => {
     let cancelled = false
     setBusy(true); setError('')
@@ -74,13 +76,18 @@ export default function ConversationHistoryPreview({ projectPath, surface, targe
       .finally(() => { if (!cancelled) setBusy(false) })
     return () => { cancelled = true }
   }, [projectPath, surface, id, retry, cursor])
-  return <dialog className="dialog conversation-history-preview" ref={dialog} aria-labelledby={titleId} onCancel={event => { event.preventDefault(); onClose() }}>
-    <div className="dialog-header"><h2 id={titleId}>{title}</h2><button type="button" className="icon-button" title="关闭历史预览" aria-label="关闭历史预览" autoFocus onClick={onClose}><X size={18} /></button></div>
+  return <dialog className={"dialog conversation-history-preview" + (standalone ? " standalone-chat" : "")} ref={dialog} aria-labelledby={titleId} onCancel={event => { event.preventDefault(); onClose() }}>
+    <div className="dialog-header"><h2 id={titleId}>{title}</h2>{standalone && <>
+      <button type="button" className="secondary-button compact" onClick={() => void window.modmind.app.resumeDetachedChat().catch(cause => setError(reportClientFailure(cause)))}>回到主窗口继续</button>
+      <button type="button" className="icon-button" title="刷新对话" onClick={() => {setCursor(undefined);setNext(undefined);setRetry(n => n+1)}}><RefreshCw size={15}/></button>
+      <button type="button" className="icon-button" title="最小化" onClick={() => void window.modmind.app.minimize()}><Minus size={15}/></button>
+      <button type="button" className="icon-button" title="最大化或还原" onClick={() => void window.modmind.app.maximize()}><Square size={13}/></button>
+    </>}<button type="button" className="icon-button" title="关闭历史预览" aria-label="关闭历史预览" autoFocus onClick={onClose}><X size={18} /></button></div>
     <div className="conversation-history-preview-body">
       {busy ? <p role="status">正在读取对话…</p> : error ? <p role="alert">{error}{' '}<button type="button" className="secondary-button compact" onClick={() => { setCursor(undefined); setRetry(value => value + 1) }}>重试</button></p> : null}
       {!busy && !error && (next || messages.length > limit) ? <button type="button" className="secondary-button compact" onClick={() => { if (next) setCursor(next); setLimit(value => value + 60) }}>查看更早消息</button> : null}
       {!busy && !error && !messages.length && !next ? <p>这段对话还没有消息</p> : null}
-      {messages.slice(-limit).map(item => <AgentMessage key={item.id} role={item.role} content={item.content} time={item.time}>{item.role === 'assistant' ? <ReplyMarkdown content={item.content} className="agent-markdown" /> : null}</AgentMessage>)}
+      {messages.slice(-limit).map(item => <AgentMessage key={item.id} role={item.role} content={item.content} time={item.time}>{item.role === 'assistant' ? <ReplyMarkdown webCards={standalone} content={item.content} className="agent-markdown" /> : null}</AgentMessage>)}
     </div>
   </dialog>
 }

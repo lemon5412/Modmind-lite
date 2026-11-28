@@ -11,6 +11,8 @@ import type { AiReasoningUpdate } from '../shared/types'
 import { SERVER_SCENARIO_SCHEMA } from '../shared/serverScenario'
 import { validateQuotaModelSelection, type QuotaModelSelection } from '../shared/quotaModels'
 import { PROVIDER_ACCOUNT_PATTERN } from '../shared/providerAccounts'
+import { projectFileLinkGuidance } from '../shared/projectFileLinks'
+import { liteEdition } from '../shared/edition'
 import { PROJECT_REPLY_IMAGES_PROMPT } from '../shared/projectImages'
 import type { ImageProcessingOptions } from '../shared/imageStudio'
 import { imageGenerationInputSchema, perfectPixelInputSchema } from '../shared/imageStudioRequest'
@@ -513,12 +515,13 @@ async function runCodexAppServerAttempt(options: ExternalAgentAttemptOptions, ex
   const mcpServerPath = path.join(path.dirname(mcpConfigPath), 'modmind-mcp-server.mjs')
   // This run's private bridge already enforces the order's paths, staging, read-only
   // diagnosis and the user's ModMind review policy. Keep native shell escalation off.
-  const coordinator = Boolean(options.bridge.workflowPlan?.().coordinator || options.project.draft && options.bridge.workflowPlan)
+  const coordinator = Boolean(isDelegatingCoordinator(options.bridge, options.workbenchFeatures))
   const nativeSandbox = options.specialistSandbox ?? (coordinator ? 'read-only' : undefined)
   const scopedTools = options.specialistSandbox ? ['modmind_specialist_file', ...(await bridge.availableFeatureTools()).map(tool => tool.name)] : coordinator ? ['modmind_workflow_delegate'] : []
   const args = [
     ...(nativeSandbox ? ['-s', nativeSandbox, '-a', 'never', '-c', 'features.shell_tool=false',
       '-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false'] : nativePermissionArgs('codex', options.readOnly, options.approvalMode, options.project.path)),
+    ...(!nativeSandbox && options.workbenchFeatures ? ['-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false'] : []),
     '-c', `mcp_servers.modmind.command=${JSON.stringify(mcpRuntime().command)}`,
     '-c', `mcp_servers.modmind.args=[${JSON.stringify(mcpServerPath)}]`,
     '-c', 'mcp_servers.modmind.enabled=true',
@@ -1121,7 +1124,12 @@ async function runCodexAppServerAttempt(options: ExternalAgentAttemptOptions, ex
     recordToolState('thread-ready')
     options.onProgress('正在准备工具', '确认项目工具已连接后开始对话', 'running')
     if (toolPreparationFailure) throw toolPreparationFailure
-    const requiredTools = options.specialistSandbox ? ['modmind_project_info', 'modmind_specialist_file'] : options.bridge.workspaceContext ? ['modmind_project_info', 'modmind_dev_read', 'modmind_dev_write', 'modmind_dev_build'] : options.workflowGuidance ? [...CORE_AGENT_TOOLS, 'modmind_workflow_delegate'] : undefined
+    const requiresDelegate = options.workbenchFeatures
+      ? options.workbenchFeatures.subagents === true
+      : Boolean(options.workflowGuidance)
+    const requiredTools = options.specialistSandbox ? ['modmind_project_info', 'modmind_specialist_file']
+      : options.bridge.workspaceContext ? ['modmind_project_info', 'modmind_dev_read', 'modmind_dev_write', 'modmind_dev_build']
+      : requiresDelegate ? [...CORE_AGENT_TOOLS, 'modmind_workflow_delegate'] : CORE_AGENT_TOOLS
     let lastCatalogSignature = ''
     try {
       await waitForAgentTools({
@@ -1580,10 +1588,10 @@ export function parseExternalAgentOutputLine(line: string, stream: 'stdout' | 's
   return { parsed, kind, content: normalized.slice(0, 12_000), agentMessage, ...(itemId ? { itemId } : {}), ...(streamId ? { streamId } : {}) }
 }
 
-function managedRunPlan(kind: ExternalAgentKind, projectPath: string, mcpConfigPath: string, persistedSessionId?: string, readOnly = false, systemPrompt?: string, reasoningEffort?: ReasoningEffort, approvalMode?: AgentApprovalMode): AgentCommandPlan {
+function managedRunPlan(kind: ExternalAgentKind, projectPath: string, mcpConfigPath: string, persistedSessionId?: string, readOnly = false, systemPrompt?: string, reasoningEffort?: ReasoningEffort, approvalMode?: AgentApprovalMode, managedWorkspace = false): AgentCommandPlan {
   const mcpServerPath = path.join(path.dirname(mcpConfigPath), 'modmind-mcp-server.mjs').replaceAll('\\', '\\\\')
   if (kind === 'codex') {
-    const permissionArgs = nativePermissionArgs(kind, readOnly, approvalMode, projectPath)
+    const permissionArgs = [...nativePermissionArgs(kind, readOnly, approvalMode, projectPath), ...(managedWorkspace ? ['-c', 'features.multi_agent=false', '-c', 'features.multi_agent_v2=false'] : [])]
     const config = [
       '-c', `mcp_servers.modmind.command=${JSON.stringify(mcpRuntime().command)}`,
       '-c', `mcp_servers.modmind.args=["${mcpServerPath}"]`,
@@ -1874,8 +1882,8 @@ const tools = [
   {name:'modmind_modpack_module_task', description:'Manage module delegations owned by this project/conversation. operation=list finds saved task IDs after recovery without collecting results. operation=get (default) requires taskId and returns the child result, conversation, changes and verification; waitSeconds<=20 waits briefly. operation=cancel stops only that task; poll until cancellation cleanup finishes before replacement. Failed/cancelled/interrupted tasks retain partial edits: inspect them before delegating remaining work. Read every result before pack build or completion.', inputSchema:{type:'object',additionalProperties:false,properties:{operation:{type:'string',enum:['get','list','cancel'],default:'get'},taskId:{type:'string',minLength:1,maxLength:128},waitSeconds:{type:'number',minimum:0,maximum:20}}}, annotations:managedAction},
   {name:'modmind_modpack_modules', description:'Inspect registered self-authored source mods in the current modpack, including linked external projects. Start with list; use the returned namespace for info, files, read or search. All file paths are relative to that module, not the pack. Third-party JARs are not editable source modules.', inputSchema:{type:'object',properties:{operation:{type:'string',enum:['list','info','files','read','search']},namespace:{type:'string'},path:{type:'string'},query:{type:'string'},startLine:{type:'integer',minimum:1},lineCount:{type:'integer',minimum:1,maximum:500},limit:{type:'integer',minimum:1,maximum:100}},required:['operation']}, annotations:readOnlyLocal},
   {name:'modmind_workflow_escalate',description:'Balanced managed routing only. If the same gameplay interaction failed on two different source builds after one targeted fix, pass the two existing creation_context check IDs to continue on Astra once. Do not add tests just to qualify.',inputSchema:{type:'object',additionalProperties:false,required:['checks'],properties:{checks:{type:'array',minItems:2,maxItems:2,items:{type:'string'}}}},annotations:managedAction},
-  {name:'modmind_specialist_file',description:'Read a declared input or draft (with offset; images return pixels), or write complete text to a declared output. In project fileMode a successful write is immediately visible in the real project; read it back before accepting. In draft mode edits stay in the working copy until accepted. Use preview-model to reopen a saved .bbmodel through the workbench model card reader without retransmitting its JSON. Read the assigned skill references with path=skill:references/<filename>. Within an assigned sourceDirectory, use list-source to list one page and read to inspect a file, both using project-relative paths.',inputSchema:{type:'object',additionalProperties:false,properties:{operation:{type:'string',enum:['read','list-source','write','preview-model']},path:{type:'string'},offset:{type:'integer',minimum:0},content:{type:'string',maxLength:1048576}},required:['operation','path']},annotations:managedAction},
-  {name:'modmind_workflow_delegate',description:'Start an independent specialist for a bounded deliverable, or a read-only diagnosis (skill=diagnosis, outputs=[]). Use a stable key for follow-ups. Inputs and outputs are exact project-relative files. Pass sourceDirectory for independent read-only exploration of one project subdirectory. Provide the actual reference image path. diagnose-pair starts two independent read-only investigations of the same inputs and question. The two summaries are revealed together by get/list. operation=batch takes orders[] and starts the whole plan at once; extra orders wait for a free specialist instead of failing. Code, recipe, script and configuration specialists write their declared text outputs directly to the project by default. Set fileMode=draft for staged editing. Models and media are staged. Diagnosis is read-only. Set light=true for a plain value or text change that needs no domain skill. Returns after staging. Use get to wait up to 30 seconds for completion by default, and list after restart, resume saved work without restarting completed jobs. Investigation receipts report findings and missing evidence. The coordinator decides and performs the next steps and delivers the answer. Completed model receipts include modelCards.',inputSchema:{type:'object',additionalProperties:false,properties:{operation:{enum:['start','batch','diagnose-pair','list','get','resume']},finishTurn:{type:'boolean'},waitMs:{type:'integer',minimum:0,maximum:45000},taskId:{type:'string'},key:{type:'string',maxLength:80},skill:{type:'string'},light:{type:'boolean'},fileMode:{type:'string',enum:['project','draft']},request:{type:'string',maxLength:8000},acceptance:{type:'string',maxLength:1600},sourceDirectory:{type:'string',maxLength:384},inputs:{type:'array',items:{type:'string'},maxItems:32},outputs:{type:'array',items:{type:'string'},maxItems:32},orders:{type:'array',maxItems:8,items:{type:'object',additionalProperties:false,required:['key','skill','request','acceptance','outputs'],properties:{key:{type:'string',maxLength:80},skill:{type:'string'},light:{type:'boolean'},fileMode:{type:'string',enum:['project','draft']},request:{type:'string',maxLength:8000},acceptance:{type:'string',maxLength:1600},sourceDirectory:{type:'string',maxLength:384},inputs:{type:'array',items:{type:'string'},maxItems:32},outputs:{type:'array',items:{type:'string'},maxItems:32}}}}},required:['operation']},annotations:managedAction},
+  {name:'modmind_specialist_file',description:'For image specialists, list-images retrieves saved paths without arguments besides operation, read-image previews one, and save-image copies sourcePath into the declared PNG path. Read a declared input or draft (with offset; images return pixels), or write complete text to a declared output. In project fileMode a successful write is immediately visible in the real project; read it back before accepting. In draft mode edits stay in the working copy until accepted. Use preview-model to reopen a saved .bbmodel through the workbench model card reader without retransmitting its JSON. Read the assigned skill references with path=skill:references/<filename>. Within an assigned sourceDirectory, use list-source to list one page and read to inspect a file, both using project-relative paths.',inputSchema:{type:'object',additionalProperties:false,properties:{operation:{type:'string',enum:['read','list-source','write','preview-model','list-images','read-image','save-image']},path:{type:'string'},sourcePath:{type:'string'},offset:{type:'integer',minimum:0},content:{type:'string',maxLength:1048576}},required:['operation']},annotations:managedAction},
+  {name:'modmind_workflow_delegate',description:'Start an independent specialist for a bounded deliverable, or a read-only diagnosis (skill=diagnosis, outputs=[]). Use a stable key for follow-ups. Inputs and outputs are exact project-relative files. Pass sourceDirectory for independent read-only exploration of one project subdirectory. Provide the actual reference image path. diagnose-pair starts two independent read-only investigations of the same inputs and question. The two summaries are revealed together by get/list. operation=batch takes orders[] and starts the whole plan at once; extra orders wait for a free specialist instead of failing. Code, recipe, script and configuration specialists write their declared text outputs directly to the project by default. Set fileMode=draft for staged editing. Models and media are staged. Diagnosis is read-only. Set light=true for a plain value or text change that needs no domain skill. Returns after staging. Use get to wait up to 30 seconds for completion by default, and list after restart, resume saved work without restarting completed jobs. Investigation receipts report findings and missing evidence. The coordinator decides and performs the next steps and delivers the answer. Completed model receipts include modelCards.',inputSchema:{type:'object',additionalProperties:false,properties:{operation:{enum:['start','batch','diagnose-pair','list','get','resume']},finishTurn:{type:'boolean'},waitMs:{type:'integer',minimum:0,maximum:45000},waitForProgress:{type:'boolean',description:'For get, return early on a change of stage, file write or tool error.'},taskId:{type:'string'},key:{type:'string',maxLength:80},skill:{type:'string'},light:{type:'boolean'},fileMode:{type:'string',enum:['project','draft']},request:{type:'string',maxLength:8000},acceptance:{type:'string',maxLength:1600},sourceDirectory:{type:'string',maxLength:384},inputs:{type:'array',items:{type:'string'},maxItems:32},outputs:{type:'array',items:{type:'string'},maxItems:32},orders:{type:'array',maxItems:8,items:{type:'object',additionalProperties:false,required:['key','skill','request','acceptance','outputs'],properties:{key:{type:'string',maxLength:80},skill:{type:'string'},light:{type:'boolean'},fileMode:{type:'string',enum:['project','draft']},request:{type:'string',maxLength:8000},acceptance:{type:'string',maxLength:1600},sourceDirectory:{type:'string',maxLength:384},inputs:{type:'array',items:{type:'string'},maxItems:32},outputs:{type:'array',items:{type:'string'},maxItems:32}}}}},required:['operation']},annotations:managedAction},
   {name:'modmind_workflow_receipt',description:'Read the original indexed tool response from this project in character ranges. Continue with nextOffset.',inputSchema:{type:'object',additionalProperties:false,properties:{id:{type:'string',pattern:'^[a-f0-9]{64}$'},offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:12000}},required:['id']},annotations:readOnlyLocal},
   {name:'modmind_modpack_delegate_module', description:'Delegate a concrete source-code task to the registered self-authored mod workbench. Runs an independent agent conversation in that module project with its own development skills, dependency/build/test tools and snapshots. Inherits the parent backend; cancellation stops the child. Supports embedded and linked modules. Returns taskId immediately. Poll modmind_modpack_module_task to obtain the child result; then use modmind_build_project for pack integration and relevant runtime tests. Does not switch the active UI project.', inputSchema:{type:'object',additionalProperties:false,properties:{namespace:{type:'string',minLength:1},request:{type:'string',minLength:1,maxLength:32000}},required:['namespace','request']}, annotations:managedAction},
   {name:'modmind_resource_pack', description:'Manage Java resource packs in the current project: list, create, validate, export, deploy. Source editing uses normal project file tools. All exports are validated.', inputSchema:{type:'object',properties:{operation:{type:'string',enum:['list','create','validate','export','deploy']},id:{type:'string'},name:{type:'string'},description:{type:'string'},packFormat:{type:'integer'}},required:['operation']}, annotations:managedAction},
@@ -2803,7 +2811,7 @@ export class ModMindBridge {
   }
 
   private async syncSkills(): Promise<void> {
-    if (this.handlers.workflowPlan?.().coordinator || this.handlers.workspaceContext && this.boundSkill === 'diagnosis') return
+    if (isDelegatingCoordinator(this.handlers, this.features) || this.handlers.workspaceContext && this.boundSkill === 'diagnosis') return
     if (this.workflowSourceDirectory && await fs.stat(this.workflowSourceDirectory).then(value => value.isDirectory()).catch(() => false)) {
       const names = workbenchSkillNames(this.project, await imageCapabilityAvailable(this.handlers), this.readOnly ? 'inspiration' : 'workbench')
       const selected = this.boundSkill && names?.includes(this.boundSkill) ? [this.boundSkill] : names
@@ -2819,7 +2827,7 @@ export class ModMindBridge {
 
   private async contextText(): Promise<string> {
     if (this.handlers.workspaceContext) return this.handlers.workspaceContext
-    if (!this.project.draft && this.handlers.workflowPlan?.().coordinator) {
+    if (!this.project.draft && isDelegatingCoordinator(this.handlers, this.features)) {
       return ['# ModMind 工作台协调', 'Active project: ' + this.project.name,
         'Target version: ' + this.project.minecraftVersion, 'Platform: ' + this.project.loader, 'Namespace: ' + this.project.namespace,
         '按本轮目标派工，使用工作台提供的构建和运行服务验收。当前可用工具以 tools/list 为准。'].join('\n')
@@ -2834,7 +2842,7 @@ export class ModMindBridge {
   }
 
   private requireCoordinatorTool(action: string, permission?: string, stagedSubmission?: boolean): void {
-    if (this.handlers.workflowPlan?.().coordinator && !coordinatorToolAllowed(action, permission, stagedSubmission)) {
+    if (isDelegatingCoordinator(this.handlers, this.features) && !coordinatorToolAllowed(action, permission, stagedSubmission)) {
       throw new Error('本轮主代理负责分工与验收。请通过 modmind_workflow_delegate 交给专员制作或续改。')
     }
   }
@@ -2844,7 +2852,7 @@ export class ModMindBridge {
     return descriptors.filter(tool => {
       const action = tool.name.slice('modmind_'.length)
       if (disabledWorkbenchFeature(this.features, action) || hiddenWorkbenchToolPrefixes(this.features).some(prefix => tool.name.startsWith(prefix))) return false
-      if (this.handlers.workflowPlan?.().coordinator && !coordinatorToolAllowed(tool.action, tool.permission, tool.stagedSubmission)) return false
+      if (isDelegatingCoordinator(this.handlers, this.features) && !coordinatorToolAllowed(tool.action, tool.permission, tool.stagedSubmission)) return false
       if (!this.readOnly) return true
       if (action === 'decompile_query' && this.inspirationFeatures) return tool.permission === 'read' && Boolean(this.inspirationFeatures.jarAnalysis || this.inspirationFeatures.compatibility || this.inspirationFeatures.comparison)
       const required = requiredInspirationFeature(action)
@@ -2904,7 +2912,7 @@ export class ModMindBridge {
       if (body.action === 'feature_plugin_availability') {
         const features = this.handlers.featureCatalog ? { ownedTools: (await this.handlers.featureCatalog()).flatMap(entry => entry.manifest?.tools?.map(tool => tool.name) ?? []), tools: await this.availableFeatureTools() } : {}
         response.writeHead(200, { 'content-type': 'application/json' }); response.end(JSON.stringify({ imageStudio: await imageCapabilityAvailable(this.handlers), ...features,
-          ...(this.handlers.workflowPlan?.().coordinator ? { coordinatorHidden: Object.entries(MCP_TOOL_ROUTES).filter(([, action]) => !coordinatorToolAllowed(action)).map(([name]) => name) } : {}) })); return
+          ...(isDelegatingCoordinator(this.handlers, this.features) ? { coordinatorHidden: Object.entries(MCP_TOOL_ROUTES).filter(([, action]) => !coordinatorToolAllowed(action)).map(([name]) => name) } : {}) })); return
       }
       if (body.action === 'feature_catalog') {
         if (Object.keys(input).length) {
@@ -2957,7 +2965,7 @@ export class ModMindBridge {
         }
       }
       if (featureTool) body.action = featureTool.name.slice('modmind_'.length)
-      if (body.action === 'modpack_apply_plan' || body.action === 'modpack_apply_optimization_profile') await this.handlers.beforeModpackApply?.()
+      if ((!this.features || this.features.subagents) && (body.action === 'modpack_apply_plan' || body.action === 'modpack_apply_optimization_profile')) await this.handlers.beforeModpackApply?.()
       const scenarioRead = body.action === 'modpack_run_server_scenario' && ['state', 'files'].includes(String(input.operation))
       const scenarioCancel = body.action === 'modpack_run_server_scenario' && input.operation === 'cancel'
       const testTask = ['test_matrix', 'test_minecraft', 'test_rendered'].includes(body.action ?? '')
@@ -3000,7 +3008,7 @@ export class ModMindBridge {
       }
       const specialistRead = body.action === 'workflow_delegate' && ['get','list'].includes(String(input.operation))
       const stagedSubmission = featureTool?.stagedSubmission === true
-      if (body.action && !stagedSubmission && !specialistRead && !scenarioRead && !scenarioCancel && !buildRead && !buildCancel && !testRead && !testCancel && (REVIEWED_ACTIONS.has(body.action) || body.action === 'specialist_file' && input.operation === 'write' || body.action === 'modpack_lock' && input.operation === 'repair' || featureTool && featureTool.permission !== 'read') && this.handlers.reviewAction) {
+      if (body.action && !stagedSubmission && !specialistRead && !scenarioRead && !scenarioCancel && !buildRead && !buildCancel && !testRead && !testCancel && (REVIEWED_ACTIONS.has(body.action) || body.action === 'specialist_file' && ['write','save-image'].includes(String(input.operation)) || body.action === 'modpack_lock' && input.operation === 'repair' || featureTool && featureTool.permission !== 'read') && this.handlers.reviewAction) {
         const decision = await this.handlers.reviewAction(body.action, input)
         if (!decision.approved) {
           const denials = (this.reviewDenials.get(body.action) ?? 0) + 1
@@ -3566,7 +3574,7 @@ export class ModMindBridge {
         const toolName = String(input.tool ?? '')
         if (!toolName) throw new Error('plugin_tool_call 缺少 tool 名称')
         const callInput = (input.input && typeof input.input === 'object' ? input.input : {}) as Record<string, unknown>
-        return target.callTool(toolName, callInput, this.readOnly || Boolean(this.handlers.workflowPlan?.().coordinator))
+        return target.callTool(toolName, callInput, this.readOnly || Boolean(isDelegatingCoordinator(this.handlers, this.features)))
       }
       case 'plugin_scaffold':
         if (!target.scaffold) throw new Error('插件制作能力不可用')
@@ -3753,6 +3761,10 @@ function fallbackToManual(options: ExternalAgentRunOptions, reason: string): voi
   options.approvalState.mode = 'manual'
   options.approvalState.fallbackReason = reason
   options.onOutput('warning', `${reason}。${options.onApproval ? '本次任务后续操作将由你确认。' : '需要审批的操作将被跳过。'}`)
+}
+
+function isDelegatingCoordinator(handlers: ExternalAgentBridgeHandlers, features?: WorkbenchFeatures): boolean {
+  return (!features || features.subagents === true) && handlers.workflowPlan?.().coordinator === true
 }
 
 export async function runExternalAgent(options: ExternalAgentRunOptions): Promise<ExternalAgentRunResult> {
@@ -3991,7 +4003,7 @@ async function runExternalAgentWithRetry(options: ExternalAgentRunOptions, outpu
       })
       if (totalAttempt > 1 && !(continuingDelivery && hasExplicitRecoveryPrompt)) options.onProgress(`${historyLabel} 恢复成功`, '模型服务已恢复，任务继续进行', 'success')
       if (options.retryScope) externalAgentFailureCircuits.delete(options.retryScope)
-      const undispatched = options.bridge.workflowUndispatched?.() ?? []
+      const undispatched = options.workbenchFeatures && !options.workbenchFeatures.subagents ? [] : options.bridge.workflowUndispatched?.() ?? []
       if (options.reviewWorkbenchTurn) {
         throwIfAborted(options.signal, 'Agent 任务已停止')
         const outcome = await options.reviewWorkbenchTurn(result, options.signal, undispatched)
@@ -4238,7 +4250,7 @@ async function runExternalAgentAttempt(options: ExternalAgentAttemptOptions): Pr
   }
   const skillInstructions = boundSkill
     ? `本轮主 skill 已加载：${options.workflowSkill}。${options.specialistSandbox ? '用 modmind_specialist_file read 读取 skill:references/ 下的引用文件。' : '其 references 位于 ' + path.join(skillRoot, options.workflowSkill!) + '。'}按用户交付范围执行。\n${boundSkill}\n${bridge.userSkillPrompt()}\n`
-    : options.bridge.workflowPlan?.().coordinator ? '专项技能由各自的执行专员加载。先分工，再按回执验收。\n' : options.bridge.workspaceContext ? '' : options.retryOnly
+    : isDelegatingCoordinator(options.bridge, options.workbenchFeatures) ? '专项技能由各自的执行专员加载。先分工，再按回执验收。\n' : options.bridge.workspaceContext ? '' : options.retryOnly
     ? ''
     : options.readOnly
       ? `INSPIRATION DOMAIN SKILLS (read on demand; source remains read-only): ${JSON.stringify(workbenchSkillNames(options.project, imageStudioAvailable, 'inspiration') ?? [])}. Directory: ${JSON.stringify(path.join(path.dirname(contextPath), 'skills').replaceAll('\\', '/'))}.\n\n`
@@ -4249,8 +4261,9 @@ async function runExternalAgentAttempt(options: ExternalAgentAttemptOptions): Pr
   const identityPrompt = (options.bridge.workspaceContext
     ? [toolchainPrompt, options.kind === 'codex' ? MCP_PROBE_INSTRUCTIONS : '', agentIdentityPrompt(options), options.readOnly ? '' : agentApprovalPrompt(options.approvalMode)]
     : [toolchainPrompt, imageStudioAvailable ? '' : 'ModMind 提供可安装的图像工坊插件，用于 AI 生图、图片处理和参考图制作；当前插件未启用，安装或启用后即可使用。旧对话、旧工具记录和之前勾选的 AI 生图不代表当前能力。仅能读取已有项目图片；需要生图时建议安装或启用图像工坊，不自行搜索本地生图软件。', options.kind === 'codex' ? MCP_PROBE_INSTRUCTIONS : '', agentIdentityPrompt(options), PROJECT_REPLY_IMAGES_PROMPT, PROJECT_REPLY_MODELS_PROMPT, options.inspirationFeatures ? inspirationFeaturePrompt(options.inspirationFeatures, imageStudioAvailable) : '', workbenchFeaturePrompt(options.workbenchFeatures, imageStudioAvailable), options.readOnly ? '' : agentApprovalPrompt(options.approvalMode)]).filter(Boolean).join('\n\n')
-  const retrySkillRules = options.retryOnly && !options.bridge.workspaceContext && !options.bridge.workflowPlan?.().coordinator ? WORKBENCH_REQUIRED_SKILL_RULES : ''
-  const prompt = `${AGENT_PROTECTION_INSTRUCTIONS}\n\n${identityPrompt}\n\n${options.workflowGuidance ?? ''}\n\n${retrySkillRules}\n\n${taskPrompt}`
+  const retrySkillRules = options.retryOnly && !options.bridge.workspaceContext && !isDelegatingCoordinator(options.bridge, options.workbenchFeatures) ? WORKBENCH_REQUIRED_SKILL_RULES : ''
+  const fileLinks = liteEdition && !options.project.draft && !options.specialistSandbox && !options.bridge.workspaceContext ? '\n\n' + projectFileLinkGuidance : ''
+  const prompt = `${AGENT_PROTECTION_INSTRUCTIONS}\n\n${identityPrompt}\n\n${options.workflowGuidance ?? ''}\n\n${retrySkillRules}\n\n${taskPrompt}${fileLinks}`
   if (options.kind === 'codex' && useCodexAppServer(executable, options.forceCodexAppServer === true)) {
     try {
       const result = await runCodexAppServerAttempt({ ...options, prompt }, executable, persistedSessionId, mcpConfigPath, bridge)
@@ -4264,10 +4277,10 @@ async function runExternalAgentAttempt(options: ExternalAgentAttemptOptions): Pr
       await awaitWithAbort(bridge.stop(), AbortSignal.timeout(EXTERNAL_AGENT_CLEANUP_TIMEOUT_MS)).catch(() => undefined)
     }
   }
-  if (options.bridge.workflowPlan?.().coordinator || options.project.draft && options.bridge.workflowPlan) { await bridge.stop(); throw new Error('强制委派需要工作台的 Codex app-server 连接。请检查本地代理配置后继续。') }
+  if (isDelegatingCoordinator(options.bridge, options.workbenchFeatures)) { await bridge.stop(); throw new Error('强制委派需要工作台的 Codex app-server 连接。请检查本地代理配置后继续。') }
   if (options.specialistSandbox) { await bridge.stop(); throw new Error('专项会话需要支持沙箱的 Codex app-server') }
   const systemPrompt = [identityPrompt, options.systemPrompt].filter(Boolean).join('\n\n')
-  const plan = managedRunPlan(options.kind, options.project.path, mcpConfigPath, persistedSessionId, options.readOnly === true, systemPrompt, options.reasoningEffort, options.approvalMode)
+  const plan = managedRunPlan(options.kind, options.project.path, mcpConfigPath, persistedSessionId, options.readOnly === true, systemPrompt, options.reasoningEffort, options.approvalMode, Boolean(options.workbenchFeatures))
   if (persistedSessionId && plan.supportsSessions) options.onSessionId?.(persistedSessionId)
   const args = plan.acceptsPromptOnStdin ? plan.args : plan.args.map((value) => value === '' ? prompt : value)
   const historyLabel = externalAgentLabel(options.kind)

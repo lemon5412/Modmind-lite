@@ -8,6 +8,8 @@ import { workflowPreferences, type WorkbenchTier } from '../shared/smartWorkflow
 import type { CreationState } from '../shared/creationFeedback'
 import { managedWorkbenchSelection, planWorkbenchTurn, workbenchDelegation, repeatedSemanticFailure, requestsEditableDraft, isModpackInstallRequest, continuesModpackInstall, workflowRequestText } from './smartWorkflow'
 import { WorkbenchSpecialists, specialistFile, inspectModelDraft, appendSpecialistTrail, findSpecialistSession, readSpecialistSession, specialistTrailPath, MAX_BATCH_ORDERS, MAX_PARALLEL_SPECIALISTS } from './workbenchSpecialists'
+import { SpecialistImages } from './specialistImages'
+import { liteEdition } from '../shared/edition'
 import { CreationFeedbackService } from './creationFeedbackService'
 
 const roots: string[] = []
@@ -90,6 +92,60 @@ it('decomposes whole-pack authoring without claiming isolated live operations or
     expect(route(request).prepareModpack).toBeUndefined()
   }
   expect(workbenchDelegation('做个整合包', { kind: 'modpack' }, []).prepareModpack).toBeUndefined()
+})
+
+it.runIf(liteEdition)('recovers a generated PNG in the same project order and blocks ambiguous resubmission', async () => {
+  const root = await fixture()
+  const skill = 'modmind-image-assets', out = 'src/main/resources/assets/demo/textures/item/club.png'
+  const owner = new AbortController(), generate = vi.fn()
+  const service = new WorkbenchSpecialists(root, 'images', 'turn', 'fixture', [skill], owner.signal, async (order, stage, signal) => {
+    const reopen = () => new SpecialistImages(stage, order.id, [out], signal)
+    const { default: sharp } = await import('sharp')
+    const source = await sharp({ create: { width: 16, height: 16, channels: 4, background: '#123456' } }).png().toBuffer()
+    const relative = '.modmind/image-studio/generated/fixture-1.png'
+    await fs.mkdir(path.dirname(path.join(stage, relative)), { recursive: true })
+    await fs.writeFile(path.join(stage, relative), source)
+    generate.mockResolvedValue({ files: [relative] })
+    await reopen().call('generate', { prompt: 'stick' }, generate)
+    const images = reopen()
+    await images.call('generate', { prompt: 'recover same stick' }, generate)
+    expect(generate).toHaveBeenCalledTimes(1)
+    const write = { operation: 'save-image', sourcePath: relative, path: out }
+    expect(await specialistFile(order, stage, write, signal, undefined, undefined, images)).toMatchObject({ saved: true, location: 'project' })
+    expect((await sharp(path.join(root, out)).metadata()).width).toBe(16)
+    await expect(images.bytes('../elsewhere.png')).rejects.toThrow()
+    generate.mockRejectedValueOnce(new Error('connection lost'))
+    const revise = { prompt: 'blue stick', revisionReason: 'blue color' }
+    await expect(images.call('generate', revise, generate)).rejects.toThrow('connection lost')
+    await expect(reopen().call('generate', revise, generate)).rejects.toThrow('已提交')
+    expect(generate).toHaveBeenCalledTimes(2)
+    return { summary: '已回读' }
+  }, vi.fn())
+  const receipt = await service.call({ operation: 'start', key: 'club', skill, request: '制作贴图', acceptance: 'PNG', inputs: [], outputs: [out], fileMode: 'project' }) as { taskId: string }
+  await service.settle()
+  expect(await service.call({ operation: 'get', taskId: receipt.taskId })).toMatchObject({ status: 'completed', files: [out] })
+  expect(await service.collectUnread()).toBeUndefined()
+})
+
+it.runIf(liteEdition)('exposes live progress on repeated reads and refuses an unchanged preexisting texture as new delivery', async () => {
+  const root = await fixture(), out = 'src/main/resources/assets/demo/textures/item/club.png'
+  await fs.mkdir(path.dirname(path.join(root, out)), { recursive: true })
+  await fs.writeFile(path.join(root, out), 'previous')
+  let release!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  const service = new WorkbenchSpecialists(root, 'scope', 'turn', 'fixture', ['modmind-image-assets'], new AbortController().signal,
+    async () => { await wait; return { summary: 'finished' } }, vi.fn())
+  const started = await service.call({ operation: 'start', key: 'club', skill: 'modmind-image-assets', request: '更新贴图', acceptance: 'PNG', inputs: [out], outputs: [out], fileMode: 'project' }) as { taskId: string }
+  try {
+    const pending = service.call({ operation: 'get', taskId: started.taskId, waitMs: 5000, waitForProgress: true })
+    service.recordTrail(started.taskId, { kind: 'progress', payload: { id: 'texture-progress', stage: 'writing', title: '调整透明度', detail: '', time: new Date().toISOString(), status: 'running' } })
+    for (const read of [pending, service.call({ operation: 'get', taskId: started.taskId, waitMs: 0 })]) {
+      expect(await read).toMatchObject({ progress: { stage: '调整透明度' }, outputs: [{ path: out, state: 'pending' }] })
+    }
+  } finally { release(); await service.settle() }
+  expect(await service.collectUnread()).toContain(started.taskId)
+  expect(await service.collectUnread()).toBeUndefined()
+  expect(await service.call({ operation: 'get', taskId: started.taskId })).toMatchObject({ status: 'failed' })
 })
 
 it('writes only assigned project files, preserves competing edits and reports partial writes after cancellation', async () => {
