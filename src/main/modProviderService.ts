@@ -609,7 +609,7 @@ export class ModProviderRegistry {
 
   async install(file: ModFile, destination: string, signal?: AbortSignal): Promise<{ path: string; sha256: string; size: number }> {
     if (!file.sources.length) throw new Error(`provider file ${file.filename} has no download source`)
-    if (!file.sha512 && !file.sha1) throw new Error(`provider file ${file.filename} has no verifiable remote hash`)
+    if (!file.sha512 && !file.sha1) throw new Error(`provider file ${file.filename} has no verifiable remote hash；请重新从供应商获取带 SHA-512 或 SHA-1 的完整版本记录后再安装`)
     const expected = file.sha512 ? { algorithm: 'sha512' as const, value: file.sha512 } : file.sha1 ? { algorithm: 'sha1' as const, value: file.sha1 } : undefined
     const result = await verifiedDownload.download({ sources: file.sources, destination, expectedHash: expected, maxBytes: 256 * 1024 * 1024, signal })
     const bytes = await import('node:fs/promises').then(({ readFile }) => readFile(result.destination))

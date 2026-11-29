@@ -1,4 +1,7 @@
 /// <reference lib="es2022.intl" />
+import { isPreparationStep } from '../preparationSteps'
+import { ComposerTextarea } from './ComposerTextarea'
+/// <reference lib="es2022.intl" />
 import { liteEdition } from '../../../shared/edition'
 import { droppedTerminalNoticeIds, noticeHasDetails, noticeHeadline, noticeReportBody } from '../workbenchNotices'
 import { isLiveSpecialist, withoutDockedSpecialists } from './workbenchSpecialistDock'
@@ -16,6 +19,7 @@ import { useAiAttachments } from '../useAiAttachments'
 import MoreActions from './MoreActions'
 import TurnCompletionCard, { isTurnCompletion } from './TurnCompletionCard'
 import { AiNoticeDetails } from './AiNoticeDetails'
+import { supportsLocalLauncher } from '../../../shared/localLauncher'
 import WorkbenchFeatureControls from './WorkbenchFeatureControls'
 import ProjectKnowledgeButton from './ProjectKnowledgeButton'
 import UserSkillsDialog from './UserSkillsDialog'
@@ -136,7 +140,6 @@ export type AgentWorkbenchProps = {
   historyMessage?: string
   onRetryHistory?: () => void
   backend: AgentSettings['codingBackend']
-  runningBackend?: CodingBackend
   switchingBackend?: CodingBackend | null
   onBackendChange: (backend: AgentSettings['codingBackend']) => void
   onStart: () => void
@@ -200,12 +203,6 @@ function formatTime(value: string): string {
   return Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' }).format(date) : ''
 }
 
-const preparationTitles = new Set([
-  '正在检查开发工具', '正在检查开发工具配置', '正在准备开发工具', '正在验证开发工具', '开发工具已准备好',
-  'Codex 正在接管任务', '托管任务已启动', '正在准备工具', 'Codex 已恢复会话', 'Codex 正在分析项目',
-  '检查项目工具连接', '正在准备任务'
-])
-
 function groupTimeline(items: AgentWorkbenchTimelineItem[]): TimelineRow[] {
   const rows: TimelineRow[] = []
   let specialistGroup: Extract<TimelineRow, { kind: 'tool-group' }> | undefined
@@ -224,17 +221,18 @@ function groupTimeline(items: AgentWorkbenchTimelineItem[]): TimelineRow[] {
     if (item.kind === 'user' || isTurnCompletion(item)) {
       specialistGroup = undefined
       preparationGroup = undefined
+      preparationTurn = undefined
     }
     if (item.kind === 'tool' || item.kind === 'thinking' || item.kind === 'start') {
       const title = item.content.split('\n', 1)[0]
       if (item.kind === 'tool' && !item.activity && title === 'Codex 本轮结束') continue
-      if (item.activity?.tool === 'modmind_mcp_probe' || (!item.activity && preparationTitles.has(title))) {
+      if (isPreparationStep(item)) {
         const turn = item.turnId ?? item.runId
-        if (!preparationGroup || preparationTurn !== turn) {
+        if (!preparationGroup || preparationGroup !== rows.at(-1) || (turn && preparationTurn && preparationTurn !== turn)) {
           preparationGroup = { id: 'preparation-' + item.id, kind: 'tool-group', items: [], preparation: true }
           rows.push(preparationGroup)
-          preparationTurn = turn
         }
+        preparationTurn = turn ?? preparationTurn
         preparationGroup.items.push(item)
         continue
       }
@@ -325,7 +323,7 @@ function PlanBar({ todo }: { todo: TodoItem[] }): React.JSX.Element | null {
   const completed = todo.filter((item) => item.status === 'completed').length
   return <section className="agent-plan-bar">
     <button type="button" className="agent-plan-heading" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>{expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}<span className="agent-plan-badge">计划</span><small>{completed} / {todo.length}</small></button>
-    {expanded ? <div className="agent-plan-items">{todo.map((item) => <div key={item.id} className={`agent-plan-item ${item.status}`}><span>{item.status === 'completed' ? <Check size={12} /> : item.status === 'in_progress' ? <LoaderCircle className="spin" size={12} /> : null}</span><strong>{item.title}</strong></div>)}</div> : null}
+    {expanded ? <div className="agent-plan-items">{todo.map((item) => <div key={item.id} className={`agent-plan-item ${item.status}`}><span aria-hidden="true">{item.status === 'completed' ? <Check size={10} /> : null}</span><strong>{item.title}</strong></div>)}</div> : null}
   </section>
 }
 
@@ -371,14 +369,26 @@ export default function AgentWorkbench(props: AgentWorkbenchProps): React.JSX.El
   const attachmentInput = useAiAttachments({ attachments: props.attachments, onChange: props.setAttachments, projectPath: project.path, conversationId: props.activeConversationId, disabled: inputLocked, onError: props.onAttachmentError })
   const hasFollowup = Boolean(props.prompt.trim() || props.attachments.length)
   const enqueueBusy = useRef(false)
+  const composerValue = useRef(props)
+  composerValue.current = props
   const enqueueScope = useRef(props.activeConversationId)
   enqueueScope.current = props.activeConversationId
   const enqueue = async () => {
     if (!queueEnabled || !hasFollowup || attachmentInput.isBusy() || enqueueBusy.current) return
     enqueueBusy.current = true
     try {
-      await followups.enqueue(props.prompt.trim(), props.attachments)
-      if (enqueueScope.current === props.activeConversationId) { props.setPrompt(''); props.setAttachments([]) }
+      let turnId: string | undefined
+      for (let i = aiTimeline.length - 1; i >= 0; i--) {
+        if (aiTimeline[i].kind === 'user') { turnId = aiTimeline[i].turnId; break }
+      }
+      const { historyWarning } = await window.modmind.ai.steer(project.path, props.activeConversationId, props.queueGeneration!, {
+        text: props.prompt.trim(), attachments: props.attachments, expectedTurnId: turnId
+      })
+      if (historyWarning) props.onAttachmentError?.(historyWarning)
+      if (enqueueScope.current === props.activeConversationId) {
+        if (composerValue.current.prompt === props.prompt) props.setPrompt('')
+        props.setAttachments(composerValue.current.attachments.filter(file => !props.attachments.some(sent => file.id === sent.id)))
+      }
     } catch (error) { props.onAttachmentError?.(String(error)) } finally { enqueueBusy.current = false }
   }
   const recovery = recoveryBelongsToConversation(props.aiRecovery, props.activeConversationId) ? props.aiRecovery : null
@@ -388,8 +398,7 @@ export default function AgentWorkbench(props: AgentWorkbenchProps): React.JSX.El
   // stays beside the send action once a new message is being drafted.
   const recoveryReady = Boolean(recovery) && historyReady && !composerLocked
   const resumeInComposer = recoveryReady && !props.prompt.trim() && !props.attachments.length
-  const effectiveBackend: AgentSettings['codingBackend'] = props.runningBackend ?? props.backend
-  const alternateBackend = effectiveBackend === 'quota' ? 'codex' : 'quota'
+  const effectiveBackend = props.backend
   // Legacy simplified-mode threads keep the reduced toolbar they were created with.
   const activeConversation = props.conversations.find(item => item.id === props.activeConversationId)
   const conversationTitle = activeConversation?.title ?? '选择对话'
@@ -457,7 +466,7 @@ export default function AgentWorkbench(props: AgentWorkbenchProps): React.JSX.El
   // Sub-agents keep a docked panel at the bottom of the conversation while they
   // work, so they stay in view when the main agent scrolls the log. Once every
   // sub-agent settles the panel goes back to being an ordinary log entry.
-  const dockedSpecialists = useMemo(() => displayedTimeline.filter(isLiveSpecialist), [displayedTimeline])
+  const dockedSpecialists = useMemo(() => liteEdition ? [] : displayedTimeline.filter(isLiveSpecialist), [displayedTimeline])
   const timelineRows = useMemo(() => dockedSpecialists.length ? withoutDockedSpecialists(groupedRows) : groupedRows, [groupedRows, dockedSpecialists.length])
   const latestReply = useMemo(() => {
     for (let index = displayedTimeline.length - 1; index >= 0; index -= 1) {
@@ -503,9 +512,14 @@ export default function AgentWorkbench(props: AgentWorkbenchProps): React.JSX.El
         {props.independent ? <div className="agent-picker"><button type="button" className="agent-picker-trigger" aria-label={`开发引擎：${backendLabel(effectiveBackend)}`} disabled={Boolean(props.switchingBackend)} aria-expanded={agentPickerOpen} onClick={() => setAgentPickerOpen((value) => !value)}>{props.switchingBackend ? <LoaderCircle className="spin" size={14} /> : backendIcon(effectiveBackend)}<span>{props.switchingBackend ? `正在切换到 ${backendLabel(props.switchingBackend)}` : backendLabel(effectiveBackend)}</span><ChevronDown size={12} /></button>{agentPickerOpen ? <div className="agent-picker-menu">{(['quota', 'codex'] as const).map((backend) => <button type="button" className={effectiveBackend === backend ? 'active' : ''} key={backend} onClick={() => { props.onBackendChange(backend); setAgentPickerOpen(false) }}>{backendIcon(backend)}<span>{backendLabel(backend)}</span>{effectiveBackend === backend ? <Check size={13} /> : null}</button>)}</div> : null}</div> : <>
           <MoreActions label={props.switchingBackend ? `正在切换到 ${backendLabel(props.switchingBackend)}` : '工作台更多操作'}
             icon={props.switchingBackend ? <LoaderCircle className="spin" size={15} /> : undefined}>
-            <button type="button" disabled={Boolean(props.switchingBackend)} onClick={() => props.onBackendChange(alternateBackend)}>
-              {backendIcon(alternateBackend)}切换到 {backendLabel(alternateBackend)}
-            </button>
+            <span className="workbench-engine-heading">本对话的开发引擎</span>
+            {(['quota', 'codex'] as const).map(backend => <button key={backend} type="button" className="workbench-engine-option"
+              aria-pressed={effectiveBackend === backend} disabled={Boolean(props.switchingBackend)}
+              onClick={() => props.onBackendChange(backend)}>
+              {backendIcon(backend)}<span>{backend === 'quota' ? 'ModMind 账号' : 'Codex 配置'}</span>
+              {effectiveBackend === backend && <Check size={14} aria-hidden="true" />}
+            </button>)}
+            <hr className="workbench-engine-divider" />
             <button type="button" onClick={props.onSnapshot}><History size={15} />保存版本</button>
             <button type="button" onClick={() => setSkillsOpen(true)}><BookOpen size={15} />Skills</button>
             {modpack ? <button type="button" disabled={props.projectWriting || props.building} onClick={props.onExportServerPack}><Archive size={15} />导出服务端包</button> : null}
@@ -545,11 +559,11 @@ export default function AgentWorkbench(props: AgentWorkbenchProps): React.JSX.El
         {planning ? <PlanBar todo={aiTodo} /> : null}
         {attachmentInput.dragging ? <div className="ai-attachment-drop-hint" role="status">松开即可添加文件、图片或文件夹</div> : null}
         {!props.independent && <AttachmentImages attachments={props.attachments} projectPath={project.path} disabled={inputLocked || attachmentInput.busy} onRemove={id => props.setAttachments(props.attachments.filter(item => item.id !== id))} />}
-        <textarea ref={composerRef} aria-label="发送给 AI 的消息" value={props.prompt} onChange={(event) => props.setPrompt(event.target.value)} onKeyDown={(event) => { if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && (!historyReady || attachmentInput.isBusy())) { event.preventDefault(); return }; if (event.key === 'Enter' && event.shiftKey) return; if (props.savingAiPreferences && event.key === 'Enter' && !event.ctrlKey && !event.metaKey) { event.preventDefault(); return } if (event.ctrlKey || event.metaKey) { if (event.key === 'Enter' && !planning) { event.preventDefault(); const textarea = event.currentTarget; const start = textarea.selectionStart; const end = textarea.selectionEnd; props.setPrompt(`${props.prompt.slice(0, start)}\n${props.prompt.slice(end)}`); window.requestAnimationFrame(() => textarea.setSelectionRange(start + 1, start + 1)) } return } if (event.key === 'Enter' && planning && queueEnabled) { event.preventDefault(); enqueue(); return } if (event.key === 'Enter' && !planning && (props.prompt.trim() || props.attachments.length)) { event.preventDefault(); props.onStart() } }} placeholder={planning && queueEnabled ? '追加要求，当前任务完成后发送' : props.placeholder} disabled={inputLocked} rows={2} />
-        <div className="agent-composer-toolbar"><div className="agent-composer-tools">{!props.independent && !legacyBeginnerConversation ? <WorkbenchFeatureControls value={props.workbenchFeatures} disabled={planning} onChange={props.onWorkbenchFeaturesChange} /> : null}{!props.independent ? <>{props.onOpenProjectKnowledge ? <ProjectKnowledgeButton onOpen={props.onOpenProjectKnowledge} disabled={attachmentInput.busy} /> : null}{props.composerActions}<AiAttachmentPicker attachments={props.attachments} onChange={props.setAttachments} disabled={inputLocked} controller={attachmentInput} /></> : null}</div><div className="agent-composer-actions">
+        <ComposerTextarea ref={composerRef} aria-label="发送给 AI 的消息" value={props.prompt} onChange={(event) => props.setPrompt(event.target.value)} onKeyDown={(event) => { if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && (!historyReady || attachmentInput.isBusy())) { event.preventDefault(); return }; if (event.key === 'Enter' && event.shiftKey) return; if (props.savingAiPreferences && event.key === 'Enter' && !event.ctrlKey && !event.metaKey) { event.preventDefault(); return } if (event.ctrlKey || event.metaKey) { if (event.key === 'Enter' && !planning) { event.preventDefault(); const textarea = event.currentTarget; const start = textarea.selectionStart; const end = textarea.selectionEnd; props.setPrompt(`${props.prompt.slice(0, start)}\n${props.prompt.slice(end)}`); window.requestAnimationFrame(() => textarea.setSelectionRange(start + 1, start + 1)) } return } if (event.key === 'Enter' && planning && queueEnabled) { event.preventDefault(); enqueue(); return } if (event.key === 'Enter' && !planning && (props.prompt.trim() || props.attachments.length)) { event.preventDefault(); props.onStart() } }} placeholder={planning && queueEnabled ? '补充要求，发送给正在工作的 AI' : props.placeholder} disabled={inputLocked} rows={2} />
+        <div className="agent-composer-toolbar"><div className="agent-composer-tools">{!props.independent && !legacyBeginnerConversation ? <WorkbenchFeatureControls key={project.path} projectPath={supportsLocalLauncher(project) ? project.path : undefined} value={props.workbenchFeatures} disabled={planning} onChange={props.onWorkbenchFeaturesChange} /> : null}{!props.independent ? <>{props.onOpenProjectKnowledge ? <ProjectKnowledgeButton onOpen={props.onOpenProjectKnowledge} disabled={attachmentInput.busy} /> : null}{props.composerActions}<AiAttachmentPicker attachments={props.attachments} onChange={props.setAttachments} disabled={inputLocked} controller={attachmentInput} /></> : null}</div><div className="agent-composer-actions">
             {props.approvalControl}
             {props.beginnerAiPreferences ? <QuotaPreferenceControls managedModel={props.managedModel && { ...props.managedModel, disabled: planning || props.managedModel.disabled }} managedCodex preferences={props.beginnerAiPreferences} models={props.beginnerAvailableModels ?? []} connectedProviders={props.beginnerModelProviders} scanning={props.scanningBeginnerModels} disabled={Boolean(props.savingAiPreferences)} switching={props.modelSwitching} message={props.modelSwitchMessage} onCancelWaiting={props.onCancelModelWaiting} onRefresh={props.onScanBeginnerModels} onModelChange={props.onModelChange} onReasoningLevelChange={props.onReasoningLevelChange} onReset={props.onResetAiSelection} /> : null}
-            {planning && queueEnabled && hasFollowup && <button type="button" className="agent-mode-pill" onClick={enqueue}>加入队列</button>}
+            {planning && queueEnabled && hasFollowup && <button type="button" className="agent-mode-pill" onClick={enqueue}>发送补充</button>}
             {!planning && recoveryReady && !resumeInComposer && <button type="button" className="agent-send-button resume compact" title="继续未完成的任务" aria-label="继续未完成的任务" onClick={props.onResume}><Play size={13} fill="currentColor" strokeWidth={0} /></button>}
             <ContextUsage usage={latestUsage} projectPath={project.path} conversationId={props.activeConversationId} busy={planning}>
               {planning ? <button type="button" className="agent-send-button stop" title="停止任务" aria-label="停止任务" onClick={props.onCancel}><Square size={14} fill="currentColor" /></button>

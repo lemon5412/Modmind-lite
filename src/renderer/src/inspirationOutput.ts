@@ -1,3 +1,4 @@
+import { isPreparationStep } from './preparationSteps'
 import { inspirationActivityId, inspirationActivityItem, settleInspirationActivities, upsertInspirationActivity } from './inspirationActivity'
 import { INSPIRATION_STAGE_PROGRESS, inspirationProgressOutput, settleInspirationProgress } from './inspirationProgress'
 import { inspirationResponseId, inspirationProgressMessage, inspirationPendingMessage, inspirationFinalMessage, inspirationTextStream, isInspirationAnswerSlot, reduceInspirationText } from './inspirationText'
@@ -29,7 +30,9 @@ export function applyInspirationArtifact(messages: InspirationChatMessage[], eve
   const index = messages.findIndex(m => isInspirationAnswerSlot(m)
     && (event.turnId ? m.turnId === event.turnId : m.sessionId === event.sessionId))
   const previous = messages[index]
-  if (previous?.inspirationArtifact && previous.sequence !== undefined && event.sequence !== undefined && previous.sequence >= event.sequence) return messages
+  if (previous?.inspirationArtifact?.finalized && !event.inspirationArtifact.finalized) return messages
+  const confirmsDraft = event.inspirationArtifact.finalized && !previous?.inspirationArtifact?.finalized
+  if (!confirmsDraft && previous?.inspirationArtifact && previous.sequence !== undefined && event.sequence !== undefined && previous.sequence >= event.sequence) return messages
   const next = inspirationArtifactMessage(previous, event)
   return index < 0 ? [...messages, next] : messages.map((m, i) => i === index ? next : m)
 }
@@ -68,7 +71,7 @@ export function upsertInspirationProgress(messages: InspirationChatMessage[], ev
 }
 
 export type InspirationTimelineRow =
-  | { id: string; kind: 'tool-group'; items: InspirationChatMessage[] }
+  | { id: string; kind: 'tool-group'; items: InspirationChatMessage[]; preparation?: boolean }
   | { id: string; kind: 'reasoning'; message: InspirationChatMessage }
   | { id: string; kind: 'message'; message: InspirationChatMessage; index: number; getAttachmentPaths: () => string[]; retryPrompt?: string }
 
@@ -79,7 +82,7 @@ export function buildInspirationRows(messages: InspirationChatMessage[]): Inspir
   let tools: InspirationChatMessage[] = []
   const flushTools = (): void => {
     if (!tools.length) return
-    rows.push({ id: `steps-${tools[0].id ?? rows.length}`, kind: 'tool-group', items: tools })
+    rows.push({ id: `steps-${tools[0].id ?? rows.length}`, kind: 'tool-group', items: tools, ...(isPreparationStep(tools[0]) ? { preparation: true } : {}) })
     tools = []
   }
   messages.forEach((message, index) => {
@@ -91,6 +94,7 @@ export function buildInspirationRows(messages: InspirationChatMessage[]): Inspir
       return
     }
     if (message.kind === 'tool') {
+      if (tools.length && isPreparationStep(tools[0]) !== isPreparationStep(message)) flushTools()
       tools.push(message)
       return
     }
@@ -199,6 +203,15 @@ class InspirationReplayList {
   user(record: ConversationEventRecord): void {
     const replay = normalizeAiTurnReplay(record.payload)
     if (!replay) return
+    if ((record.payload as { steerId?: string })?.steerId) {
+      const id = 'steer:' + record.eventId
+      if (this.hasId(id)) return
+      const message: InspirationChatMessage = { id, role: 'user', turnId: record.turnId, content: replay.prompt, replay, time: record.time, sequence: record.sequence, status: 'completed' }
+      const pending = this.assistant(record.turnId)
+      if (pending && (pending.message.status === 'streaming' || pending.message.isFinal)) this.insertBefore(pending, message)
+      else this.insertHistorical(message)
+      return
+    }
     const previous = this.users.get(record.turnId)
     if (previous) {
       if (previous.message.sequence === undefined) this.replace(previous, { ...previous.message, sequence: record.sequence })
@@ -248,7 +261,7 @@ class InspirationReplayList {
   private index(node: InspirationReplayNode, previous?: InspirationChatMessage): void {
     const message = node.message
     if (message.turnId) {
-      if (message.role === 'user') this.users.set(message.turnId, node)
+      if (message.role === 'user' && !message.id?.startsWith('steer:')) this.users.set(message.turnId, node)
       if (!this.turnStarts.has(message.turnId)) this.turnStarts.set(message.turnId, node)
     }
     if (previous?.id !== message.id) {
@@ -403,6 +416,7 @@ class InspirationReplayList {
   artifact(event: AiOutputEvent, historical = false): void {
     const node = this.assistant(event.turnId ?? '')
     const previous = node?.message.inspirationArtifact
+    if (previous?.finalized && !event.inspirationArtifact?.finalized) return
     if (historical && (!node || previous && (previous.finalized || !event.inspirationArtifact?.finalized))) return
     const message = inspirationArtifactMessage(node?.message, event)
     if (node) this.replace(node, message)

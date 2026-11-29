@@ -72,6 +72,7 @@ async function isolatedServerScenarioOperation(project: ProjectInfo, input: Reco
 }
 const serverEvidenceCursors = new Map<string, number>()
 minecraftRuntime = new MinecraftRuntimeManager({
+    selectedLocalClient: host.selectedLocalClient,
     getProject: () => host.aiProjectContext.getStore() ?? host.currentProject,
     onState: (state) => host.mainWindow?.webContents.send('minecraft:state', state),
     onEvent: host.forwardMinecraftRuntimeEvent,
@@ -117,6 +118,7 @@ localTestService = new LocalTestService({
     createClient: async (project, onState, onEvent) => {
         const clientProject = await serverTestClientProject(project);
         return new MinecraftRuntimeManager({
+            selectedLocalClient: host.selectedLocalClient,
             getProject: () => clientProject,
             vanillaClient: project.kind === 'server-plugin',
             instanceDirectory: path.join(project.path, '.modmind', 'local-test-client'),
@@ -131,7 +133,7 @@ headlessMcService = new HeadlessMcService({
     userDataDirectory: app.getPath('userData'),
     onEvent: host.forwardMinecraftRuntimeEvent
 });
-playerTestService = new PlayerTestService({ server: () => {
+playerTestService = new PlayerTestService({ selectedLocalClient: host.selectedLocalClient, server: () => {
         if (!localServerManager)
             throw new Error('本机测试服务不可用');
         return localServerManager;
@@ -145,6 +147,7 @@ playerTestService = new PlayerTestService({ server: () => {
         createRuntime: async (project, directory, vanilla) => {
             const clientProject = await serverTestClientProject(project);
             return new MinecraftRuntimeManager({
+                selectedLocalClient: host.selectedLocalClient,
                 getProject: () => clientProject, instanceDirectory: directory, vanillaClient: vanilla,
                 getJavaPreference: async () => (await host.readSettings()).javaPreferences,
                 onState: () => undefined, onEvent: host.forwardMinecraftRuntimeEvent
@@ -155,6 +158,7 @@ playerTestService = new PlayerTestService({ server: () => {
         currentProject: () => host.currentProject,
         build: (project, signal) => host.aiProjectContext.run(project, () => host.buildProjectWithLock(signal)),
         createRuntime: (project, directory, port) => new MinecraftRuntimeManager({
+            selectedLocalClient: host.selectedLocalClient,
             getProject: () => project, instanceDirectory: directory, minecraftMcpPort: port,
             getJavaPreference: async () => (await host.readSettings()).javaPreferences,
             onState: () => undefined, onEvent: host.forwardMinecraftRuntimeEvent
@@ -504,9 +508,9 @@ async function managedServerJoin(options: Parameters<typeof buildAndJoinServer>[
     assertLocalTestOwner(options.project);
     return localServerManager.verify({ port: options.port, onlineMode: options.onlineMode, acceptEula: options.acceptEula }, async (state, signal) => {
         const runtime = requireMinecraftRuntime();
-        await runtime.prepare(signal);
+        const prepared = await runtime.prepare(signal);
         await runtime.syncModpack();
-        const result = await options.headless.run({ project: options.project, gameDirectory: options.gameDirectory, sourceModsDirectory: path.join(options.project.path, '.modmind/minecraft/mods'), javaPath: options.javaPath, managedMinecraftDirectory: runtime.managedMinecraftDirectory(), stableWindowMs: options.stableWindowMs ?? 20000, joinTimeoutMs: options.joinTimeoutMs ?? 30000, serverAddress: state.address, offline: !options.onlineMode }, signal);
+        const result = await options.headless.run({ project: options.project, gameDirectory: options.gameDirectory, sourceModsDirectory: path.join(options.project.path, '.modmind/minecraft/mods'), javaPath: options.javaPath, managedMinecraftDirectory: runtime.managedMinecraftDirectory(), loaderVersionId: prepared.loaderVersionId, stableWindowMs: options.stableWindowMs ?? 20000, joinTimeoutMs: options.joinTimeoutMs ?? 30000, serverAddress: state.address, offline: !options.onlineMode }, signal);
         return { success: Boolean(result.success && result.joinedServer), address: state.address ?? '', serverLogPath: state.logPath ?? '', headless: result, message: result.message };
     });
 }
@@ -889,6 +893,7 @@ actions.runtime_state = async () => {
   const project = host.requireProject()
   return { ...await requireMinecraftRuntime().refresh(), ...(isModpackProject(project) ? { modpackImport: await readModpackImportStatus(project) } : {}) }
 }
+actions.test_local_launcher = (input, context) => host.openLocalLauncherTest(host.requireProject(), input.operation, context.signal)
 actions.test_rendered = (_input, context) => runManagedRenderedTest(host.requireProject(), context.signal)
 actions.test_matrix = (input, context) => runProjectTestMatrix(input.targets as TestTarget[], context.signal)
 actions.test_minecraft = async (_input, context) => {
@@ -938,7 +943,7 @@ const isProjectInUse = (projectPath: string) => isolatedServerScenarios.isBusy(p
         const owner = instance?.getState().projectPath
         return instance?.isBusy() && (!owner || sameProjectPath(owner, projectPath))
     })
-return { actions, isolatedServerScenarioOperation, isolatedServerScenarios, buildServerPack, minecraftRuntime: minecraftRuntime!, localServerManager: localServerManager!, playerTestService: playerTestService!, localTestService: localTestService!, headlessMcService: headlessMcService!, syncCurrentKubeJsServerScripts, requireHeadlessMc, runHeadlessMinecraftSmoke, runManagedRenderedTest, runProjectTestMatrix, localServerAgentOperation, managedServerJoin, managedServerScenario, blocksProjectNavigation, isProjectInUse,
+return { supportsLocalLauncher: true, serverTestClientProject, actions, isolatedServerScenarioOperation, isolatedServerScenarios, buildServerPack, minecraftRuntime: minecraftRuntime!, localServerManager: localServerManager!, playerTestService: playerTestService!, localTestService: localTestService!, headlessMcService: headlessMcService!, syncCurrentKubeJsServerScripts, requireHeadlessMc, runHeadlessMinecraftSmoke, runManagedRenderedTest, runProjectTestMatrix, localServerAgentOperation, managedServerJoin, managedServerScenario, blocksProjectNavigation, isProjectInUse,
 isBusy: () => Boolean(blocksProjectNavigation() || isolatedServerScenarios.isBusy() || localTestService?.isBusy() || localServerManager?.isBusy()),
 async dispose() {
   const results = await Promise.allSettled([isolatedServerScenarios.stop(), playerTestService?.stop(), localTestService?.stop(), headlessMcService?.stop(), localServerManager?.destroy(), minecraftRuntime?.stop()])

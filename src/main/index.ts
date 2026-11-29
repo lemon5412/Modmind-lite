@@ -22,6 +22,7 @@ import { DiagnosticAttachments, diagnosticExportOptions, exportRecoveryDiagnosti
 import type { DiagnosticExportOptions } from '../shared/diagnostics'
 import { crashReporter, net } from 'electron'
 import { checkLiteRelease } from './liteReleaseCheck'
+import { downloadLiteRelease } from './liteReleaseDownload'
 import { pluginDiagnosticSnapshot } from './pluginBridgeIntegration'
 import { deleteSnapshotSelection, snapshotListPage } from './snapshotBatchDelete'
 import type { SnapshotBatchDeleteResult } from '../shared/types'
@@ -58,7 +59,7 @@ import { mergeAgentSettingsPatch, type AgentSettingsPatch } from '../shared/agen
 import { workflowPreferences, WORKBENCH_TIERS, type WorkbenchTier } from '../shared/smartWorkflow'
 import { allowedWorkflowSkills, managedWorkbenchSelection, planWorkbenchTurn, workbenchDelegation, repeatedSemanticFailure, requestsEditableDraft, continuesModpackInstall, isModpackInstallRequest, MODPACK_INSTALL_GUIDANCE, workflowRequestText } from './smartWorkflow'
 import { SpecialistImages, imageSpecialistTool } from './specialistImages'
-import { registerLocalLauncherIpc } from './localLauncherIpc'
+import { launchLocalTest, localLauncherTrialState, registerLocalLauncherIpc, selectedLocalLauncher, type SelectedLocalLauncher } from './localLauncherIpc'
 import { builtTexturePreviews, finalTextureReply } from './textureEvidence'
 import { WorkbenchSpecialists, specialistFile, inspectModelDraft, type ModelDraftInspection, findSpecialistSession, prepareSpecialistJournals, MODPACK_PREPARATION_KEY, modpackResearchActions } from './workbenchSpecialists'
 import { writeSettingsFile } from './settingsFile'
@@ -530,8 +531,17 @@ let closeRequestInFlight = false
 let resolveCloseChoice: ((choice: { behavior: 'tray' | 'quit' | 'cancel'; remember: boolean }) => void) | null = null
 let appUpdateService: AppUpdateService | null = null
 let liteReleaseRequest: Promise<AppVersionCheckResult> | null = null
+let portableDownloadActive = false
 let appChangelogService: AppChangelogService | null = null
 let currentProject: ProjectInfo | null = null
+const gameTestEnvironment = new AsyncLocalStorage<SelectedLocalLauncher | undefined>()
+async function localLauncherClientProject(project: ProjectInfo) {
+  return optionalTestingService()?.serverTestClientProject?.(project) ?? project
+}
+function localClientForProject(project: ProjectInfo) {
+  const local = gameTestEnvironment.getStore()
+  return local && sameProjectPath(local.projectPath, project.path) ? local : undefined
+}
 const aiProjectContext = new AsyncLocalStorage<ProjectInfo>()
 const detachedWindows = new Map<DetachedWindowTarget, BrowserWindow>()
 const pluginOverlayWindows = new Map<string, BrowserWindow>()
@@ -5942,6 +5952,7 @@ let runRevision = 0
 
 interface ActiveAiRun {
   status?: 'queued' | 'running'
+  sendActiveInput?: (text: string) => Promise<void>
   followupRoute?: WorkbenchQueuedTurn['route']
   explicitSelection?: boolean
   liveSelection?: LiveAiSelection
@@ -6171,7 +6182,7 @@ function remoteInvokeEvent(onActivity: (text: string, progress?: number) => void
 
 async function runModpackModuleWorkbench(
   pack: ProjectInfo, input: Record<string, unknown>, backend: AgentSettings['codingBackend'], signal: AbortSignal,
-  callbacks: { beforeRun?: (module: ProjectInfo) => Promise<void>; onActivity?: (text: string) => void; onChild?: (child: ModuleChildReference) => Promise<void>; workbenchFeatures?: WorkbenchFeatures; backgroundLink?: boolean } = {}
+  callbacks: { bindInput?: import('./delegatedMessages').BindDelegatedInput; beforeRun?: (module: ProjectInfo) => Promise<void>; onActivity?: (text: string) => void; onChild?: (child: ModuleChildReference) => Promise<void>; workbenchFeatures?: WorkbenchFeatures; backgroundLink?: boolean } = {}
 ) {
   return delegateModpackModule(pack, input, {
     signal,
@@ -6205,7 +6216,7 @@ async function runModpackModuleWorkbench(
             remoteInvokeEvent(text => callbacks.onActivity?.(`[${module.name}] ${text}`)),
             request, sessionId, backend, 'standard', undefined,
             { ...prepared.options, runId: run.id, surface: 'workspace', workbenchFeatures: callbacks.workbenchFeatures }, controller.signal,
-            { backgroundLink: callbacks.backgroundLink, onProgress: item => callbacks.onActivity?.(`[${module.name}] ${item.title}${item.detail ? `：${item.detail}` : ''}`) }
+            { bindInput: callbacks.bindInput, backgroundLink: callbacks.backgroundLink, onProgress: item => callbacks.onActivity?.(`[${module.name}] ${item.title}${item.detail ? `：${item.detail}` : ''}`) }
           )
         })
         // A child answer is separate from build evidence and pack integration.
@@ -6407,6 +6418,11 @@ function desktopLink(): DesktopLink {
     mainWindow.webContents.send('remote:project-transfer', value)
   }))
   return remoteClient
+}
+
+function requireDesktopWindow(event: Electron.IpcMainInvokeEvent): void {
+  const sender = BrowserWindow.fromWebContents(event.sender)
+  if (!sender || (sender !== mainWindow && !isDetachedWindow(sender)) || event.senderFrame !== event.sender.mainFrame) throw new Error('请在 ModMind 窗口内操作')
 }
 
 function requireLinkWindow(event: Electron.IpcMainInvokeEvent): void {
@@ -7022,7 +7038,7 @@ function featureAgentHandlers(project: ProjectInfo, signal: AbortSignal, event?:
 async function createPublicMcpBridgeHandlers(project: ProjectInfo, signal: AbortSignal): Promise<ExternalAgentBridgeHandlers> {
   let publicMcpIntent: 'engineering' | 'informational' = 'informational'
   let todoWrites: Promise<unknown> = Promise.resolve()
-  const moduleTasks = new ModpackModuleTasks(signal, async (input, childSignal, childContext) => runModpackModuleWorkbench(project, input, (await readSettings()).codingBackend, childSignal, { onChild: childContext.attachChild }))
+  const moduleTasks = new ModpackModuleTasks(signal, async (input, childSignal, childContext) => runModpackModuleWorkbench(project, input, (await readSettings()).codingBackend, childSignal, { onChild: childContext.attachChild, bindInput: childContext.bindInput }))
   const testOwnerSignal = signal
   const buildTasks = new ManagedBuildTasks(signal, async buildSignal => {
     moduleTasks.assertCollected()
@@ -7788,7 +7804,7 @@ async function runExternalCodingAgent(
   recovery?: ActiveAiTask,
   context: AiCreateCodeOptions = {},
   taskSignal?: AbortSignal,
-  lifecycle: { onBackendReady?: () => void; onProgress?: (item: PipelineEvent) => void; backgroundLink?: boolean } = {}
+  lifecycle: { bindInput?: import('./delegatedMessages').BindDelegatedInput; onBackendReady?: () => void; onProgress?: (item: PipelineEvent) => void; backgroundLink?: boolean } = {}
 ): Promise<CodingResult> {
   const project = requireProject()
   const guardAbort = new AbortController()
@@ -7805,6 +7821,8 @@ async function runExternalCodingAgent(
   const preferences = { ...(recovery?.workflowPreferences ?? workflowPreferences(savedSettings)), smartWorkflow: savedSettings.smartWorkflow !== false }
   const selectedFeatures = context.workbenchFeatures ?? recovery?.workbenchFeatures
   const workbenchFeatures = surface === 'workspace' && !isInspiration ? normalizeWorkbenchFeatures(selectedFeatures ?? DEFAULT_WORKBENCH_FEATURES) : undefined
+  const localClient = workbenchFeatures && (workbenchFeatures.renderedTesting || workbenchFeatures.headlessTesting) ? await selectedLocalLauncher(project, localLauncherClientProject) : undefined
+  if (workbenchFeatures && localClient) workbenchFeatures.localLauncher = true
   const useSubagents = workbenchFeatures?.subagents === true
   const smart = surface === 'workspace' && !isInspiration && (useSubagents || preferences.smartWorkflow)
   const currentWorkflowSkills = () => smart ? allowedWorkflowSkills(workbenchSkillNames(project, featurePluginService.enabled('image-studio')) ?? [], workbenchFeatures) : []
@@ -8144,7 +8162,7 @@ async function runExternalCodingAgent(
   const moduleTasks = new ModpackModuleTasks(signal, (input, childSignal, childContext) => runModpackModuleWorkbench(project, input, backend, childSignal, {
     workbenchFeatures,
     backgroundLink: lifecycle.backgroundLink,
-    onChild: childContext.attachChild,
+    onChild: childContext.attachChild, bindInput: childContext.bindInput,
     beforeRun: async module => { await creation.target(creationTaskId, module.path) },
     onActivity: text => sendCodingProgress(pipelineEvent('writing', '自制模组工作台正在处理委派', text, 'running'))
   }), {
@@ -8256,7 +8274,7 @@ async function runExternalCodingAgent(
       if (useSubagents && !project.draft && specialists && workbenchDelegation(routingRequest, project, allowedSkills).prepareModpack) packGuidance = await specialists.prepareModpack(project, routingRequest)
     }
     const workflowGuidance = () => smart ? [
-      useSubagents ? '独立的制作或排查工作优先分派给专员；简单或紧密关联的修改可在主会话直接完成。用 get 的 waitForProgress:true 等待进展，或 waitMs:0 查看当前 progress 和 outputs；专员可能继续修改已写入的文件。预览使用最终构建返回的贴图。建议专员：' + (workbenchDelegation(routingRequest, project, allowedSkills).requiredSkills.join('、') || '按任务选择') : '在当前会话亲自制作、验证并交付，沿用当前上下文。',
+      useSubagents ? '用户在工作中补充要求时，用原 taskId 和 operation=message 告知受影响的工单；get 可查看消息送达、进度和最终回执。收到补充后在最终验收时核对实际落实情况。独立的制作或排查工作优先分派给专员；简单或紧密关联的修改可在主会话直接完成。用 get 的 waitForProgress:true 等待进展，或 waitMs:0 查看当前 progress 和 outputs；专员可能继续修改已写入的文件。预览使用最终构建返回的贴图。建议专员：' + (workbenchDelegation(routingRequest, project, allowedSkills).requiredSkills.join('、') || '按任务选择') : '在当前会话亲自制作、验证并交付，沿用当前上下文。',
       useSubagents && liteEdition && allowedSkills.includes('modmind-image-assets') && '贴图工单可直接声明实际交付的 PNG 路径。收不到专项回执时，用原 taskId 查询，编号丢失用 list 找回。中断后恢复原工单；如果图片请求已提交但仍无法确认结果，报告该任务和阻塞原因。只有明确的画面修改才另做一版。',
       packGuidance,
       pendingInstall && '继续原任务，沿用当前项目已完成的操作。原请求为：' + pendingInstall,
@@ -8273,12 +8291,19 @@ async function runExternalCodingAgent(
     const externalRunOptions: ExternalAgentRunOptions = {
       workflowSkill: smart && !project.draft ? plan.skill : undefined,
       workflowGuidance: workflowGuidance(),
-      ...(smart ? { forceCodexAppServer: true } : {}),
+      ...(smart || liteEdition ? { forceCodexAppServer: true } : {}),
       inspirationFeatures,
       workbenchFeatures,
       kind: externalBackend,
       approvalMode: isInspiration ? 'yolo' : lifecycle.backgroundLink ? 'auto-review' : normalizeAgentApprovalMode(settings.codexApprovalMode),
       onReasoning: (reasoning, content, identity) => sendAiOutput(event, 'reasoning', content, sessionId, project.path, activeTask.runId, { ...identity, reasoning }),
+      onActiveInput: send => {
+        const detach = lifecycle.bindInput?.(send)
+        const steer = (text: string) => send(text + (useSubagents && (specialists?.pendingStages().length || moduleTasks.snapshot().some(task => task.status === 'running'))
+          ? '\n\n[ModMind 协作提醒] 判断这条补充影响哪些正在进行的工单。将相关要求用原 taskId 和 operation=message 转给对应专员或自制模组工作台，查询送达状态和最终回执。' : ''))
+        if (run) run.sendActiveInput = steer
+        return () => { detach?.(); if (run?.sendActiveInput === steer) delete run.sendActiveInput }
+      },
       onUserInput: (questions, signal, interaction) => {
         if (lifecycle.backgroundLink || isInspiration && !inspirationFeatures?.autoQuestions) return false
         const sender = event.sender.id === REMOTE_SENDER_ID || event.sender.isDestroyed() ? mainWindow?.webContents : event.sender
@@ -8512,6 +8537,7 @@ async function runExternalCodingAgent(
         { ...(status === 'error' ? { terminal: false, recoverable: true } : {}), ...(notice ? { notice } : {}) }
       )),
       bridge: {
+        withGameTestEnvironment: operation => gameTestEnvironment.run(localClient, operation),
         ...featureAgentHandlers(project, signal, event, automaticFeatures, editedItems, !lifecycle.backgroundLink ? {
           surface: surface === 'inspiration' ? 'inspiration' : 'workbench',
           request: recovery ? '' : context.inspirationQuestion ?? context.routingRequest ?? prompt,
@@ -8914,16 +8940,19 @@ async function runExternalCodingAgent(
           const unreadReferences = new Set(order.inputs.filter(file => /\.(png|jpe?g|webp)$/i.test(file)))
           const canInspectDraft = () => firstModelDraft && !unreadReferences.size
           const newModelTarget = modelOutputs.length === 1 && !await fs.stat(path.join(directory, modelOutputs[0])).then(() => true, () => false)
+          let loadExistingModel = studio === 'model-studio' && modelOutputs.length === 1 && !newModelTarget
           const unavailable = async (): Promise<never> => { throw new Error('专项工作区未开放工程构建和运行验证，请交回主工作台验证') }
           const result = await aiProjectContext.run(stage, () => runExternalAgent({
             ...configuration, kind: externalBackend, project: stage, appVersion: app.getVersion(), runId: childId,
+            onActiveInput: order.bindInput,
             sessionScope: 'workspace/specialist', sessionLane: backend, resumeSession: true,
             forceCodexAppServer: true, specialistSandbox: 'read-only',
             readOnly: order.skill === 'diagnosis', approvalMode: externalRunOptions.approvalMode, onApproval: externalRunOptions.onApproval,
             completedDelivery: async () => order.outputs.length ? (order.projectFile ? '专项会话已结束，已写项目文件仍待验收。' : '专项会话已结束，宿主将检查可编辑草稿。') + '\nMODMIND_DRAFT' : undefined,
             signal: childLifetime, workbenchFeatures: { ...workbenchFeatures!, subagents: false }, workflowSkill: order.light ? undefined : order.skill, workflowSourceDirectory: bundledCodexSkillsDirectory(),
-            prompt: [order.request, '验收要求 ' + order.acceptance, '输入 ' + JSON.stringify(order.inputs), order.sourceDirectory && '只读源目录 ' + order.sourceDirectory + '。用 list-source 列目录，用 read 读项目相对路径。', '交付路径 ' + JSON.stringify(order.outputs),
+            prompt: [order.request, ...(order.messages ?? []).filter(message => message.status === 'received').map(message => '先前已收到的工单补充：' + message.text), '验收要求 ' + order.acceptance, '输入 ' + JSON.stringify(order.inputs), order.sourceDirectory && '只读源目录 ' + order.sourceDirectory + '。用 list-source 列目录，用 read 读项目相对路径。', '交付路径 ' + JSON.stringify(order.outputs),
               images && '每个交付目标用 outputPath 指定。生成成功后，使用回执里的图片路径作为像素处理工具的 dataUrl；处理后取返回的 path。用 modmind_specialist_file 的 save-image（path 为约定交付 PNG，sourcePath 为图片路径）保存，再 read 回读。缺回执用 list-images 找回，预览用 read-image。如果取回或交付失败，报告原路径与错误。只有确需调整画面时才用 revisionReason 发起新一版。',
+              studio === 'model-studio' && '专项工具可以写入约定的模型和贴图。已有模型编辑时会载入专项编辑器。内嵌贴图改色使用 modmind_specialist_file model-texture，path 为模型，texturePath 为约定 PNG，color 为十六进制颜色。一次调用会保存并核对两份文件。用 preview-model 重开验收。',
               !images && order.projectFile && '你负责直接实施。用 modmind_specialist_file 的 read 查看现有内容，write 立即保存到当前真实项目的约定输出。逐项回读再验收。已写文件在中断后保留。',
               firstModelDraft && studio === 'model-studio' ? '用户只要第一版可编辑草稿。先用 modmind_specialist_file read 查看每张参考图，再一次制作完整轮廓。完整候选成功预览，或写入并 preview-model 重开后，把草稿回执交给主代理。' : ''].filter(Boolean).join('\n'),
             systemPrompt: order.skill === 'diagnosis'
@@ -8962,7 +8991,10 @@ async function runExternalCodingAgent(
               specialistFile: async (input, references) => {
                 const result = await specialistFile(order, directory, input, childLifetime, references, project, images)
                 if (input.operation === 'read' && 'dataUrl' in result && result.dataUrl) unreadReferences.delete(String(input.path))
-                if (input.operation === 'write' && String(input.path).endsWith('.bbmodel')) await checkpoint()
+                if (['write', 'model-texture'].includes(String(input.operation)) && modelOutputs.includes(String(input.path))) {
+                  loadExistingModel = modelOutputs.length === 1
+                  await checkpoint()
+                }
                 if (input.operation === 'preview-model' && studio === 'model-studio' && featurePluginService.enabled(studio)) {
                   const modelStudio = featurePluginService.service<ReturnType<typeof import('../../feature-plugins/model-studio/main').activate>>(studio)
                   if (modelStudio.withSpecialistWorkspace) {
@@ -8973,6 +9005,7 @@ async function runExternalCodingAgent(
                     const reopened = await modelStudio.withSpecialistWorkspace(stage, childLifetime, async () => {
                       const bridge = modelStudio.requireBlockbenchForProject(stage)
                       await bridge.loadSourceDocument({ name: path.basename(file, '.bbmodel'), format: 'project', model, textures: [], animations: [] })
+                      if (file === modelOutputs[0]) loadExistingModel = false
                       const state = await bridge.getProjectState()
                       return { ...result, editor: 'Blockbench', counts: state.counts, valid: (await bridge.validateProject()).valid }
                     })
@@ -8999,6 +9032,13 @@ async function runExternalCodingAgent(
                   let candidate: ModelDraftInspection | undefined
                   let previews = 0
                   const response = await modelStudio.withSpecialistWorkspace(stage, childLifetime, async () => {
+                    if (loadExistingModel) {
+                      const file = modelOutputs[0]
+                      assertAgentWriteAllowed(directory, file)
+                      const model = JSON.parse(await fs.readFile(path.join(directory, file), 'utf8'))
+                      await modelStudio.requireBlockbenchForProject(stage).loadSourceDocument({ name: path.basename(file, '.bbmodel'), format: 'project', model, textures: [], animations: [] })
+                      loadExistingModel = false
+                    }
                     const result = await invoke()
                     const outcome = result as { validation?: { valid: boolean }; execution?: unknown; comparisonVersion?: number } | undefined
                     if (canInspectDraft() && outcome?.comparisonVersion === 1 && candidate) {
@@ -9109,7 +9149,7 @@ async function runExternalCodingAgent(
         }
       }
     }
-    const result: TurnAnswer = await aiRuntimeActivityContext.run(reportRuntimeActivity, () => runExternalAgent(externalRunOptions)
+    const result: TurnAnswer = await aiRuntimeActivityContext.run(reportRuntimeActivity, () => gameTestEnvironment.run(localClient, () => runExternalAgent(externalRunOptions))
       .catch(async (error: unknown) => { throw await adaptContextWindowAfterOverflow(error, externalRunOptions.model) }))
     await specialists?.settle()
     chargeMonitor?.stop()
@@ -9142,6 +9182,7 @@ async function runExternalCodingAgent(
     activeTask.changedFiles = changedFiles
     const answer = specialists?.delivery(completedAnswer(result)) ?? completedAnswer(result)
     const finalResponse = [finalTextureReply(answer, buildUsed ? builtTextures : []), buildUsed && textureIssues.length ? '以下贴图尚未从构建产物验证：\n' + textureIssues.join('\n') : ''].filter(Boolean).join('\n\n').slice(-120_000)
+    let inspirationArtifact: CodingResult['inspirationArtifact']
     if (surface === 'inspiration' && inspirationFeatures && context.conversationId && context.turnId) {
       try {
         throwIfAborted(signal, '灵感任务已停止')
@@ -9149,10 +9190,10 @@ async function runExternalCodingAgent(
         if (currentConversation?.generation !== (context.generation ?? 0)) throw new Error('对话已回退或删除，知识变更未保存')
         const identity = { conversationId: context.conversationId, turnId: context.turnId, generation: context.generation ?? 0 }
         const record = await projectInspirationWorkflowStore().finalize(project.path, identity, signal)
-        if (record?.workflow) sendAiOutput(event, 'tool', '', sessionId, project.path, context.runId, {
-          inspirationArtifact: { workflow: record.workflow, finalized: true }
-        })
-        else {
+        if (record?.workflow) {
+          inspirationArtifact = { workflow: record.workflow, finalized: record.status !== 'staged' }
+          sendAiOutput(event, 'tool', '', sessionId, project.path, context.runId, { inspirationArtifact })
+        } else {
           // Old native threads may still emit the legacy envelope. Ordinary Markdown is valid.
           const parsed = parseInspirationWorkflow(finalResponse, inspirationFeatures)
           if (parsed.complete) await projectInspirationWorkflowStore().register(project.path, identity,
@@ -9239,6 +9280,7 @@ async function runExternalCodingAgent(
     return {
       summary,
       finalResponse,
+      ...(inspirationArtifact ? { inspirationArtifact } : {}),
       tasks: activeTask.state.tasks,
       files: changedFiles.map((file) => ({ path: file, purpose: '本轮期间检测到变更' })),
       tests,
@@ -9461,7 +9503,23 @@ async function runAutomatedE2E(): Promise<void> {
 }
 
 function registerIpc(): void {
-  registerLocalLauncherIpc({ check: requireLinkWindow, project: requireProject, build: () => buildProjectWithLock(), latest: findBuiltArtifact })
+  registerLocalLauncherIpc({ clientProject: localLauncherClientProject, ensureLocalAdapter: async project => {
+    if (project.kind === 'shader') {
+      if (!featurePluginService.enabled('shader-testing')) throw new Error('请先启用光影游戏验证功能')
+      if (featurePluginService.service<{ supportsLocalLauncher?: boolean }>('shader-testing').supportsLocalLauncher) return
+      const current = featurePluginService.manifest('shader-testing')?.version
+      if (!current || !/^1\.1\.[0-5]$/.test(current)) throw new Error('请安装兼容本机启动器的光影游戏验证插件')
+      const file = app.isPackaged ? path.join(process.resourcesPath, 'shader-testing-local.mmfeature') : path.join(app.getAppPath(), 'feature-plugin-dist', 'shader-testing.mmfeature')
+      await importLocalFeaturePlugin(featurePluginService, await prepareFeaturePlugin(file), 'shader-testing')
+      return
+    }
+    if (!featurePluginService.enabled('testing')) throw new Error('请先在功能中心安装并启用「游戏与服务端测试」')
+    if (requireTestingService().supportsLocalLauncher) return
+    const current = featurePluginService.manifest('testing')?.version
+    if (!current || !/^1\.0\.(?:[0-9]|1[0-3])$/.test(current)) throw new Error('当前测试插件不支持本机环境，请安装兼容的游戏测试插件')
+    const file = app.isPackaged ? path.join(process.resourcesPath, 'testing-local.mmfeature') : path.join(app.getAppPath(), 'feature-plugin-dist', 'testing.mmfeature')
+    await importLocalFeaturePlugin(featurePluginService, await prepareFeaturePlugin(file), 'testing')
+  }, check: requireDesktopWindow, project: requireProject, build: () => buildProjectWithLock(), latest: findBuiltArtifact })
   const contributionFor = (sender: Electron.WebContents): ContributionService => {
     if (sender !== mainWindow?.webContents || !contributionService) throw new Error('请在 ModMind 主窗口的设置中操作。')
     return contributionService
@@ -9527,6 +9585,7 @@ function registerIpc(): void {
   diagnosticHandle('app:checkForUpdates', () => {
     if (liteEdition) {
       liteReleaseRequest ??= checkLiteRelease(app.getVersion(), (url, options) => net.fetch(url, options))
+        .then(({ officialUrl, githubUrl, sha256, assetSize, downloadUrl, ...info }) => info)
         .finally(() => { liteReleaseRequest = null })
       return liteReleaseRequest
     }
@@ -9534,6 +9593,26 @@ function registerIpc(): void {
     return appUpdateService.checkForUpdates(checkForAppUpdates)
   })
   diagnosticHandle('app:getUpdateState', () => appUpdateService?.snapshot() ?? { phase: 'idle', currentVersion: app.getVersion() })
+  diagnosticHandle('app:downloadPortableUpdate', async (event, version: string) => {
+    if (!liteEdition || typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error('无效的极速版更新请求')
+    if (portableDownloadActive) throw new Error('便携包正在下载')
+    portableDownloadActive = true
+    try {
+      const owner = BrowserWindow.fromWebContents(event.sender)
+      if (!owner) throw new Error('找不到下载窗口')
+      const result = await dialog.showSaveDialog(owner, {
+        title: '保存 Windows 便携包', defaultPath: path.join(app.getPath('downloads'), 'ModMind-Lite-' + version + '-win-x64.zip'),
+        filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }]
+      })
+      if (result.canceled || !result.filePath) return false
+      // Refresh signed OSS links and ensure the user receives the version they selected.
+      const release = await checkLiteRelease(app.getVersion(), (url, options) => net.fetch(url, options))
+      if (!release.updateAvailable || release.latestVersion !== version || release.portableRelease !== 'ready') throw new Error('发布信息已变化，请重新检查更新')
+      await downloadLiteRelease(release, result.filePath)
+      shell.showItemInFolder(result.filePath)
+      return true
+    } finally { portableDownloadActive = false }
+  })
   diagnosticHandle('app:downloadUpdate', () => {
     if (!appUpdateService) throw new Error('自动更新服务尚未就绪')
     return appUpdateService.downloadUpdate()
@@ -9651,14 +9730,20 @@ function registerIpc(): void {
     if (event.sender !== mainWindow?.webContents) throw new Error('请在主窗口管理下载')
     featureStoreService.cancel()
   })
-  diagnosticHandle('feature-plugins:invoke', (event, id: unknown, action: unknown, input: unknown, expectedProjectPath?: unknown) => {
+  diagnosticHandle('feature-plugins:invoke', async (event, id: unknown, action: unknown, input: unknown, expectedProjectPath?: unknown) => {
     const window = BrowserWindow.fromWebContents(event.sender)
     if (!window || window.isDestroyed() || window !== mainWindow && !isDetachedWindow(window)) throw new Error('请在应用窗口调用功能插件')
     if (typeof id !== 'string' || typeof action !== 'string' || !input || typeof input !== 'object' || Array.isArray(input)) throw new Error('功能插件调用参数无效')
     const projectPath = currentProject?.path
     if (expectedProjectPath !== undefined && (typeof expectedProjectPath !== 'string' || !projectPath
       || !sameProjectPath(projectPath, expectedProjectPath))) throw new Error('当前项目已切换，请重新打开页面')
-    return nativeFeatureEvent.run(event, () => featurePluginService.invoke(id, action, input as Record<string, unknown>, { projectPath, windowId: window.id }))
+    const invoke = () => nativeFeatureEvent.run(event, () => featurePluginService.invoke(id, action, input as Record<string, unknown>, { projectPath, windowId: window.id }))
+    const useLocal = id === 'testing' && ['minecraft:prepare','minecraft:restartPreparation','minecraft:launch','minecraft:testLaunch','test_rendered','test_minecraft','test_matrix','test_session','local-test:start','tests:runMatrix','minecraft:headlessSmokeTest','modpack:verifyServerJoin'].includes(action)
+      || id === 'shader-testing' && ['query','session'].includes(action)
+    if (!useLocal || !currentProject) return invoke()
+    const local = await selectedLocalLauncher(currentProject, localLauncherClientProject)
+    if (currentProject?.path !== projectPath) throw new Error('当前项目已切换，请重新打开测试页面')
+    return gameTestEnvironment.run(local, invoke)
   })
   diagnosticHandle('feature-plugins:install', async (event, expectedId?: unknown) => {
     if (event.sender !== mainWindow?.webContents) throw new Error('请在主窗口安装应用功能插件')
@@ -10832,6 +10917,31 @@ function registerIpc(): void {
     await drainInbox(event, project, id, generation, backend, profile, previous)
   }
 
+  diagnosticHandle('ai:steer', async (event, projectPath: string, id: string, generation: number, input: import('../shared/types').ActiveTurnInput) => {
+    requireDesktopWindow(event)
+    const project = await resolveAiProject({ projectPath })
+    const doc = await conversationStore.readContext(project.path, id)
+    if (!doc || doc.generation !== generation || doc.archived || doc.archiving) throw new Error('会话已变更，请重新打开')
+    if (typeof input?.text !== 'string' || input.text.length > 120000 || (!input.text.trim() && !input.attachments?.length)) throw new Error('补充消息无效')
+    const run = runsForProject(project.path).find(item => item.conversationId === id && item.generation === generation && item.surface === doc.surface && item.status === 'running' && (!input.expectedTurnId || item.turnId === input.expectedTurnId))
+    if (!run?.turnId || !run.sendActiveInput) throw new Error('当前轮次暂未接收补充或已结束；文字仍在输入框中，请稍后发送')
+    const send = run.sendActiveInput
+    const files = await validateAiAttachments(input.attachments ?? [], project.path)
+    if (files.length !== (input.attachments?.length ?? 0)) throw new Error('附件已变更，请重新添加')
+    const prompt = input.text.trim() || '请查看补充的附件'
+    const attachments = doc.surface === 'inspiration' && !run.inspirationFeatures?.logAnalysis
+      ? files.map(file => ({ ...file, diagnosticSummary: undefined })) : files
+    await send(prompt + formatAiAttachmentContext(attachments))
+    try {
+      const record = await conversationStore.appendUser(project.path, id, generation, run.turnId, { prompt, attachments: files, steerId: randomUUID() }, run.id)
+      for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed() && (window === mainWindow || isDetachedWindow(window))) window.webContents.send('conversations:remoteUser', { projectPath: project.path, surface: doc.surface, record })
+      return {}
+    } catch {
+      // Native input was acknowledged. A history failure must not invite duplicate submission.
+      return { historyWarning: 'AI 已收到补充，但聊天记录保存或显示失败。' }
+    }
+  })
+
   diagnosticHandle('ai:followups', async (event, projectPath: string, id: string, generation: number, action: string, value?: WorkbenchQueuedTurn | string) => {
     const project = await resolveAiProject({ projectPath })
     const doc = await conversationStore.readContext(project.path, id)
@@ -11265,7 +11375,7 @@ app.whenReady().then(async () => {
     requireFrom: path.join(app.getAppPath(), 'package.json'),
     projectRoot: () => (aiProjectContext.getStore() ?? currentProject)?.path ?? null,
     project: () => aiProjectContext.getStore() ?? currentProject,
-    capabilities: { downloadActivities, runtime: featureHostRuntime, diagnosticsV1: true, testingV1: true, testingV2: true, studioV1: true, modpackExportV2: true, snapshotBatchDeleteV1: true, collaborationV1: true, projectContributionsV1: true },
+    capabilities: { downloadActivities, runtime: featureHostRuntime, diagnosticsV1: true, testingV1: true, testingV2: true, localLauncherV1: true, studioV1: true, modpackExportV2: true, snapshotBatchDeleteV1: true, collaborationV1: true, projectContributionsV1: true },
     busy: () => activeAiRuns.size > 0 || Boolean(buildRuntime?.isBusy() || optionalTestingService()?.isBusy()),
     changed: () => { for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send('feature-plugins:changed'); featureStoreService?.publish() },
     event: (id, event, value, windowId) => {
@@ -11291,6 +11401,12 @@ app.whenReady().then(async () => {
   await featurePluginService.initialize(await builtinStudioDirectories(
     app.isPackaged ? path.join(process.resourcesPath, 'bundled-studios') : path.join(app.getAppPath(), 'resources', 'bundled-studios')
   ).then(entries => entries.filter(entry => entry.id !== developerHostConfig?.pluginId)))
+  // Update only the exact testing adapter shipped in prior Lite packages.
+  if (liteEdition && app.isPackaged && !developerHostConfig && ['6222813ca341662cc2c7f36f062ae0cb2c919085b1de5ba8854e4595e29a4da1', 'ecf15904511128d9b62cd0dd5e2997d9eab5b75c5e536b1c6d788f861e55980f'].includes(featurePluginService.fingerprint('testing') ?? '')) {
+    const file = path.join(process.resourcesPath, 'testing-local.mmfeature')
+    try { await importLocalFeaturePlugin(featurePluginService, await prepareFeaturePlugin(file), 'testing') }
+    catch (error) { diagnosticJournal.record({ subsystem: 'minecraft', operation: 'update-bundled-testing', phase: 'failed', level: 'warning', message: '测试插件更新失败，可在功能中心导入随包测试插件', error }) }
+  }
   if (featureDevelopment || packagedFeatureDirectory) {
     featureDevelopmentLoader = new FeatureDevelopmentLoader(featureDevelopment?.root ?? packagedFeatureDirectory!, featurePluginService,
       console.log, featureDevelopment ? 'index' : 'archives')
@@ -11462,6 +11578,18 @@ get collaborationLocalKnowledge() { return (root: string) => projectKnowledgeSto
 get assertCollaborationMutation() { return (root: string) => { assertProjectMutationAllowed(root, '同步协作项目', true); if (projectBuildOrTestActive(root)) throw new Error('请先停止当前项目的构建或测试，再同步协作项目') } },
 get publicMcpOutputDirectory() { return publicMcpOutputDirectory },
 get aiProjectContext() { return aiProjectContext },
+get selectedLocalClient() { return localClientForProject },
+async openLocalLauncherTest(project: ProjectInfo, operation: unknown, signal?: AbortSignal) {
+  const selection = localClientForProject(project)
+  if (!selection || (project.kind ?? 'mod') !== 'mod') throw new Error('本机启动器试用需要已选择本机环境的 Java 模组项目；整合包请使用独立玩家测试会话')
+  if (!currentProject || !sameProjectPath(project.path, currentProject.path)) throw new Error('项目已切换')
+  const state = await localLauncherTrialState(selection)
+  if (operation === 'state' || state.status === 'waiting-for-game') return state
+  if (operation !== undefined && operation !== 'start') throw new Error('未知的启动器测试操作')
+  const artifact = await buildProjectWithLock(signal)
+  if (!currentProject || !sameProjectPath(project.path, currentProject.path)) throw new Error('项目已切换')
+  return launchLocalTest(project, selection, artifact.path, signal)
+},
 get forwardMinecraftRuntimeEvent() { return forwardMinecraftRuntimeEvent },
 get ensureProjectBuildTrusted() { return ensureProjectBuildTrusted },
 get requireAddonRelationshipService() { return requireAddonRelationshipService },

@@ -10,3 +10,8 @@
 .workbench-feature-menu > button > span:not(.workbench-feature-check) { flex: 1; min-width: 0; }
 .workbench-feature-check { display: grid; place-items: center; flex: 0 0 18px; width: 18px; height: 18px; color: var(--agent-primary); }
 .agent-picker-menu.workbench-feature-menu .workbench-feature-check svg { margin: 0; }
+
+.workbench-test-environment { border-top: 1px solid var(--agent-border); padding: 8px 9px; }
+.workbench-test-environment label { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
+.workbench-test-environment select { max-width: 60%; color: inherit; background: var(--agent-fill-2); font: inherit; }
+.workbench-test-environment small { display: block; margin-top: 5px; color: var(--agent-text-3); overflow-wrap: anywhere; }

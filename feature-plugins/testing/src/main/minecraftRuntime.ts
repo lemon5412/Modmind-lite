@@ -1,3 +1,4 @@
+import { resolveLocalLaunchVersion } from '../../../../src/main/localClientProfile'
 import { recordDiagnosticArtifact } from '../../../../src/main/diagnosticArtifacts'
 import { isManagedRepositoryFailure } from '../../../../src/main/gradleRepositoryPolicy'
 import { watchGradleBuild } from '../../../../src/main/gradleDiagnostics'
@@ -30,7 +31,7 @@ import { createHash,randomUUID } from 'node:crypto'
 import { createReadStream,createWriteStream,promises as fs } from 'node:fs'
 import path from 'node:path'
 
-import { BuildRuntimeManager,detectInstalledJavaHomes,exists,probeJavaHome,projectArtifactName,projectDataDirectory,summarizeGradleFailure,validateModArtifact,type GradleRuntimeSelection } from '../../../../src/main/buildRuntime'
+import { BuildRuntimeManager,detectInstalledJavaHomes,exists,probeJavaHome,projectArtifactName,projectDataDirectory,summarizeGradleFailure,validateModArtifact,type GradleRuntimeSelection,type MinecraftRuntimeOptions } from '../../../../src/main/buildRuntime'
 import { boundedGradleJavaOptions,GRADLE_NETWORK_TIMEOUTS } from '../../../../src/main/gradleNetworkPolicy'
 import { diagnosticJournal } from '../../../../src/main/diagnosticLog'
 import { verifiedDownload } from '../../../../src/main/downloadService'
@@ -391,7 +392,16 @@ async function readConfiguredLoaderApiVersion(project: ProjectInfo): Promise<str
   return value && /^[0-9A-Za-z.+_-]+$/.test(value) ? value : undefined
 }
 
+type LocalClient = { library: string; version: string; kind: string }
 export class MinecraftRuntimeManager extends BuildRuntimeManager {
+  private readonly selectedLocalClient?: (project: ProjectInfo) => LocalClient | undefined
+  private readonly localMetadata = new WeakMap<LocalClient, RuntimeMetadata>()
+  private readonly launchVersions = new WeakMap<LocalClient, Awaited<ReturnType<typeof resolveLocalLaunchVersion>>>()
+  private preparingFor?: LocalClient
+  constructor(options: MinecraftRuntimeOptions & { selectedLocalClient?: (project: ProjectInfo) => LocalClient | undefined }) {
+    super(options)
+    this.selectedLocalClient = options.selectedLocalClient
+  }
   private backgroundGameControl: BackgroundGameControlSession | null = null
   private preparedResourceRoot?: { project: string; directory: string }
 
@@ -431,6 +441,9 @@ export class MinecraftRuntimeManager extends BuildRuntimeManager {
   }
   isBusy(): boolean { return Boolean(this.process || this.preparePromise || this.buildPromise || this.verificationProcess) }
 managedMinecraftDirectory(): string {
+    const project = this.getProject()
+    const local = project && this.selectedLocalClient?.(project)
+    if (local) return local.library
     const prepared = this.preparedResourceRoot
     return prepared && prepared.project === this.getProject()?.path ? prepared.directory : this.resourceRoot()
   }
@@ -473,7 +486,12 @@ async refresh(): Promise<MinecraftRuntimeState> {
 
   prepare(signal?: AbortSignal): Promise<MinecraftRuntimeState> {
     if (signal?.aborted) return Promise.reject(abortError())
-    if (this.preparePromise) return waitWithAbort(this.preparePromise, signal)
+    const local = this.selectedLocalClient?.(this.requireProject())
+    if (this.preparePromise) {
+      if (local !== this.preparingFor) return Promise.reject(new Error('另一测试环境正在准备，请稍后重试'))
+      return waitWithAbort(this.preparePromise, signal)
+    }
+    this.preparingFor = local
     const controller = new AbortController()
     const generation = ++this.prepareGeneration
     this.prepareController = controller
@@ -502,6 +520,7 @@ async refresh(): Promise<MinecraftRuntimeState> {
         signal?.removeEventListener('abort', forwardAbort)
         if (this.prepareController === controller) this.prepareController = null
         this.preparePromise = null
+        this.preparingFor = undefined
       })
     return waitWithAbort(this.preparePromise, signal)
   }
@@ -567,6 +586,7 @@ async launch(options: MinecraftLaunchOptions, signal?: AbortSignal): Promise<Min
     signal?.throwIfAborted()
 
     const instanceRoot = this.instanceRoot(project)
+    const local = this.selectedLocalClient?.(project)
     const gameDirectory = gameDirectoryForLaunch(instanceRoot, withoutProjectMod)
     await fs.mkdir(gameDirectory, { recursive: true })
     if (!this.vanillaClient) await prepareLegacyForgeJavaCompatibility(project.loader, project.minecraftVersion, gameDirectory)
@@ -591,8 +611,9 @@ async launch(options: MinecraftLaunchOptions, signal?: AbortSignal): Promise<Min
           })
         },
         gamePath: gameDirectory,
+        ...(local ? { nativeRoot: path.join(gameDirectory, 'modmind-natives'), versionName: project.minecraftVersion } : {}),
         resourcePath: this.runtimeResourceRoot(project, metadata),
-        version: metadata.loaderVersionId,
+        version: local ? this.launchVersions.get(local) ?? metadata.loaderVersionId : metadata.loaderVersionId,
         javaPath: launchJavaPath,
         gameProfile: { name: username, id: offlineUuid(username) },
         accessToken: '0',
@@ -1105,6 +1126,34 @@ protected async prepareInternal(signal?: AbortSignal, generation = this.prepareG
     this.emit('preparing', `正在检查本地 Minecraft ${project.minecraftVersion}`)
     const ornithe = !this.vanillaClient && project.loaderDistribution === 'ornithe-gen2'
     if (!this.vanillaClient && !ornithe && project.kind !== 'modpack' && (project.loader === 'fabric' || project.loader === 'quilt')) await this.ensureManagedLoaderApi(project, signal)
+    const local = this.selectedLocalClient?.(project)
+    if (local) {
+      let metadata = this.localMetadata.get(local)
+      if (!metadata) {
+        const folder = MinecraftFolder.from(local.library)
+        try {
+          const version = await resolveLocalLaunchVersion(local.library, local.version, project.minecraftVersion)
+          const check = { gamePath: this.instanceRoot(project), javaPath: '', version: version.id }
+          await LaunchPrecheck.checkLibraries(folder, version, check)
+          await verifyLocalFmlLibraries(version, local.library)
+          await fs.access(folder.getAssetsIndex(version.assets))
+          this.launchVersions.set(local, version)
+        } catch (error) {
+          throw new Error('本机实例「' + local.version + '」资源不完整，请在启动器内修复：' + errorMessage(error))
+        }
+        const java = await this.ensureJava(project, signal, generation)
+        signal?.throwIfAborted()
+        metadata = { minecraftVersion: project.minecraftVersion, loader: project.loader, loaderVersionId: local.version,
+          fabricVersionId: project.loader === 'fabric' ? local.version : undefined, loaderVersion: configuredLoaderVersion ?? local.version,
+          javaPath: java.javaPath, javaTarget: java.target, javaSource: java.source, preparedAt: new Date().toISOString() }
+        this.localMetadata.set(local, metadata)
+      }
+      this.updateState({ stage: 'idle', minecraftVersion: project.minecraftVersion, loader: project.loader,
+        loaderVersionId: metadata.loaderVersionId, fabricVersionId: metadata.fabricVersionId, loaderVersion: metadata.loaderVersion,
+        javaPath: metadata.javaPath, instancePath: this.instanceRoot(project), installed: true,
+        message: '使用 ' + local.kind + ' 实例「' + local.version + '」', mods: await this.listMods() })
+      return this.getState()
+    }
     let cached = await this.readMetadata(project)
     const cachedVersionId = cached?.loaderVersionId
     const matchingMetadata = cached && (!configuredLoaderVersion || sameLoaderVersion(project.loader, project.minecraftVersion, cached.loaderVersion, configuredLoaderVersion))
@@ -1395,6 +1444,8 @@ protected async prepareInternal(signal?: AbortSignal, generation = this.prepareG
   }
 
   private runtimeResourceRoot(project: ProjectInfo, metadata: RuntimeMetadata): string {
+    const local = this.selectedLocalClient?.(project)
+    if (local) return local.library
     return metadata.localRuntime ? localMinecraftCache(app.getPath('userData'), project) : this.resourceRoot()
   }
 
@@ -1705,6 +1756,8 @@ protected async readLatestCrash(project: ProjectInfo, launchedAt: number, gameDi
   }
 
 protected async readMetadata(project: ProjectInfo): Promise<RuntimeMetadata | null> {
+    const local = this.selectedLocalClient?.(project)
+    if (local) return this.localMetadata.get(local) ?? null
     try {
       const metadata = JSON.parse(await fs.readFile(this.metadataPath(project), 'utf8')) as Partial<RuntimeMetadata>
       const normalized = normalizeRuntimeMetadata(project, metadata, this.runtimeRoot())

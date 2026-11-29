@@ -11,7 +11,7 @@ type VersionFile = {
   patches?: { id?: string; version?: string }[]; libraries?: { name?: string }[]
   arguments?: { game?: unknown[] }
 }
-const vanilla = (id?: string) => typeof id === 'string' && /^(?:1\.\d+(?:\.\d+)?(?:-(?:pre|rc)\d+)?|\d{2}w\d{2}[a-z])$/i.test(id) ? id : undefined
+const vanilla = (id?: string) => typeof id === 'string' && /^(?:(?:1|[2-9]\d)\.\d+(?:\.\d+)?(?:-(?:pre|rc)\d+)?|\d{2}w\d{2}[a-z])$/i.test(id) ? id : undefined
 
 export async function matchingInstances(library: string, project: Pick<ProjectInfo, 'minecraftVersion' | 'loader'>): Promise<string[]> {
   const versions = path.join(library, 'versions')

@@ -4,7 +4,7 @@
   "hostVersion": "1.5.0-plugintest",
   "id": "shader-testing",
   "name": "游戏验证",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "main": "main.cjs",
   "renderer": "renderer.js",
   "style": "renderer.css",
@@ -146,7 +146,7 @@
           },
           "versionId": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+-]{0,150}$"
+            "minLength": 1, "maxLength": 151
           },
           "sessionId": {
             "type": "string",
@@ -220,7 +220,7 @@
   "loaders": [
     "iris"
   ],
-  "hostCapabilities": [
+  "hostCapabilities": ["localLauncherV1",
     "diagnosticsV1"
   ]
 }

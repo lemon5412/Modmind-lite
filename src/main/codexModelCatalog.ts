@@ -1,15 +1,18 @@
 import { createHash } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { syncPreparedText } from './preparationFiles'
 import path from 'node:path'
 import builtinCatalog from './codexBuiltinModels.json'
+import legacyCatalog from './codexLegacyModels.json'
 import { resolveModelContextBudget, UNKNOWN_MODEL_CONTEXT, type ModelBudgetOptions } from './modelContextRegistry'
 import type { ModelReasoningCapabilities } from '../shared/types'
 import { validModelContext } from '../shared/modelContext'
 interface CatalogOptions extends ModelBudgetOptions { reasoning?: ModelReasoningCapabilities }
 
-// Snapshot of the managed 0.154.0 runtime, including its original instructions.
+// Snapshot of the managed 0.172.0 runtime, including its original instructions.
 // model_catalog_json REPLACES the built-in catalog; always retain these entries.
-export const CODEX_MODEL_CATALOG_VERSION = '0.154.0'
+export const CODEX_MODEL_CATALOG_VERSION = '0.172.0'
+// Older provider profiles may still expose models removed from the CLI's default list.
+const knownModels = [...builtinCatalog.models, ...legacyCatalog.models]
 
 /** Default working budget for unknown models, not a provider capacity claim. */
 export const THIRD_PARTY_CONTEXT_BUDGET = UNKNOWN_MODEL_CONTEXT
@@ -47,7 +50,7 @@ export function buildCodexModelCatalog(model: string, options: CatalogOptions = 
   if (exact && !customizeNative && !options.reasoning) return undefined
 
   // Codex recognizes dated/suffixed variants by prefix. Preserve those capabilities.
-  const native = exact ?? [...builtinCatalog.models]
+  const native = exact ?? legacyCatalog.models.find(entry => entry.slug === model) ?? [...knownModels]
     .sort((a, b) => b.slug.length - a.slug.length)
     .find(entry => model.startsWith(`${entry.slug}-`) && /^\d{4}-\d{2}-\d{2}$/.test(model.slice(entry.slug.length + 1)))
   const nativeBudget = native && customizeNative
@@ -101,8 +104,5 @@ export async function prepareCodexModelCatalog(home: string, model: string, opti
   // Immutable, content-addressed files avoid races between runs switching models.
   const hash = createHash('sha256').update(content).digest('hex')
   const catalogPath = path.resolve(home, 'model-catalogs', `${hash}.json`)
-  if (await fs.readFile(catalogPath, 'utf8').catch(() => '') === content) return { path: catalogPath, changed: false }
-  await fs.mkdir(path.dirname(catalogPath), { recursive: true })
-  await fs.writeFile(catalogPath, content, 'utf8')
-  return { path: catalogPath, changed: true }
+  return { path: catalogPath, changed: await syncPreparedText(catalogPath, content) }
 }

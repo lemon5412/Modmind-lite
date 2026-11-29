@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { AiAttachment, WorkbenchQueuedTurn } from '../../../shared/types'
+import type { WorkbenchQueuedTurn } from '../../../shared/types'
 
 export type QueuedTurn = WorkbenchQueuedTurn
 export interface FollowupDispatch { (turn: QueuedTurn, accepted: () => void): Promise<void> }
@@ -34,7 +34,7 @@ export function useWorkbenchFollowups(project: string, id: string, generation: n
     const off = window.modmind.ai.onTaskStateChanged?.(path => { if (path === project) void read().catch(() => undefined) })
     return () => { disposed = true; off?.() }
   }, [enabled, scope])
-  const change = async (action: 'add' | 'remove' | 'send', value: QueuedTurn | string): Promise<void> => {
+  const change = async (action: 'remove' | 'send', value: QueuedTurn | string): Promise<void> => {
     if (generation === undefined) throw new Error('对话历史尚未加载')
     const rows = await window.modmind.ai.followups(project, id, generation, action, value)
     if (currentScope.current === scope) setSnapshot({ scope, rows })
@@ -42,7 +42,6 @@ export function useWorkbenchFollowups(project: string, id: string, generation: n
   const entries = snapshot.scope === scope ? snapshot.rows : []
   return {
     entries,
-    enqueue: (text: string, attachments: AiAttachment[]) => change('add', { id: 'queued-' + crypto.randomUUID(), text, attachments }),
     remove: (target: string) => { void change('remove', target).catch(error => report.current?.(String(error))) },
     retry: () => { if (entries[0]) void change('send', entries[0].id).catch(error => report.current?.(String(error))) }
   }

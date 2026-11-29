@@ -6,6 +6,7 @@ import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DownloadManager } from './downloadService'
+import { downloadLiteRelease } from './liteReleaseDownload'
 import { httpTransport } from './networkRequest'
 import { createStoredZip } from './bedrockAddon'
 import { validateJavaArchive } from './javaArchive'
@@ -28,6 +29,25 @@ function server(handler: http.RequestListener): Promise<{ url: string; close: ()
 }
 
 describe('verified download manager', () => {
+  it.each([true, false])('downloads the portable ZIP from the first valid source (valid mirror: %s)', async valid => {
+    const zip = createStoredZip(['ModMind 极速版.exe', '程序文件/ModMind Lite.exe', '程序文件/resources/app.asar'].map(name => ({ name, data: Buffer.from('fixture') })))
+    const attempts: string[] = []
+    const fixture = await server((req, res) => {
+      attempts.push(req.url!)
+      res.end(valid || req.url === '/github' ? zip : Buffer.from('old release'))
+    })
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'modmind-portable-update-'))
+    roots.push(root)
+    const destination = path.join(root, 'update.zip')
+    await downloadLiteRelease({
+      currentVersion: '2.0.11', latestVersion: '2.0.12', currentChannel: 'stable', targetChannel: 'stable',
+      updateAvailable: true, officialUrl: fixture.url + '/official', githubUrl: fixture.url + '/github',
+      sha256: createHash('sha256').update(zip).digest('hex'), assetSize: zip.length
+    }, destination)
+    expect(attempts).toEqual(valid ? ['/official'] : ['/official', '/github'])
+    expect(await fs.readFile(destination)).toEqual(zip)
+  })
+
   it('recovers from incorrect MCIM file bytes using the original CDN and manifest checksum', async () => {
     const expected = Buffer.from('original mod bytes')
     const fixture = await server((req, res) => res.end(req.url === '/original' ? expected : Buffer.from('wrong file')))

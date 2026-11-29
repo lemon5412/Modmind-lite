@@ -23,9 +23,9 @@ export function workbenchFlowOptions(discussion: boolean): Pick<AiCreateCodeOpti
   return { surface: 'workspace', ...(discussion ? { workbenchPhase: 'discussion' as const } : {}) }
 }
 
-/** The product has one UI surface; the handoff decision alone picks the engine. */
-export function workbenchFlowBackend(configured: CodingBackend, engineeringHandoff: boolean): CodingBackend {
-  return engineeringHandoff ? 'quota' : configured
+/** A conversation's explicit selection also applies when a draft moves into development. */
+export function workbenchFlowBackend(configured: CodingBackend, engineeringHandoff: boolean, selection?: CodingBackend): CodingBackend {
+  return selection ?? (engineeringHandoff ? 'quota' : configured)
 }
 
 export function discussionPrompt(request: string, context: string, project: Pick<ProjectInfo, 'name' | 'loader' | 'minecraftVersion' | 'draft'>, autoStartDraft = false): string {

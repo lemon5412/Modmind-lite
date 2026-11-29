@@ -132,3 +132,27 @@ it('leaves a damaged AGENTS managed block intact and reports the repair needed',
     expect(await fs.readFile(agents, 'utf8')).toBe(content)
   } finally { await fs.rm(root, { recursive: true, force: true }) }
 })
+
+it('reuses verified skill files and restores a missing or changed nested file', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'modmind-skill-refresh-'))
+  try {
+    const source = path.join(root, 'bundled'), target = path.join(root, 'skills')
+    const nested = path.join('minecraft-build-repair', 'references', 'guide.md')
+    await fs.mkdir(path.dirname(path.join(source, nested)), { recursive: true })
+    await fs.writeFile(path.join(source, nested), 'version one')
+    const destination = path.join(target, nested)
+    await syncWorkbenchSkills(source, target)
+    const first = await fs.stat(destination)
+    await syncWorkbenchSkills(source, target)
+    expect((await fs.stat(destination)).mtimeMs).toBe(first.mtimeMs)
+    await fs.writeFile(path.join(source, nested), 'version two updated')
+    await syncWorkbenchSkills(source, target)
+    expect(await fs.readFile(destination, 'utf8')).toBe('version two updated')
+    await fs.writeFile(destination, 'local change')
+    await syncWorkbenchSkills(source, target)
+    expect(await fs.readFile(destination, 'utf8')).toBe('version two updated')
+    await fs.unlink(destination)
+    await syncWorkbenchSkills(source, target)
+    expect(await fs.readFile(destination, 'utf8')).toBe('version two updated')
+  } finally { await fs.rm(root, { recursive: true, force: true }) }
+})

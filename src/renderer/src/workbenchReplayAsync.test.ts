@@ -13,6 +13,14 @@ const events: ConversationEventRecord[] = Array.from({ length: 120 }, (_, index)
 }))
 
 describe('interruptible history loading', () => {
+  it('retains same-turn supplements exactly once when restoring an existing view', async () => {
+    const journal: ConversationEventRecord[] = ['原请求', '补充一', '补充二'].map((prompt, index) => ({
+      ...events[0], sequence: index + 1, eventId: String(index), payload: { prompt, ...(index ? { steerId: String(index) } : {}) }
+    }))
+    const result = await replayWorkbenchEventsAsync([], journal)
+    expect(result.map(item => item.content)).toEqual(['原请求', '补充一', '补充二'])
+    expect(await replayWorkbenchEventsAsync(result, journal)).toEqual(result)
+  })
   it('yields to UI tasks during replay and preserves the synchronous result', async () => {
     let ticks = 0
     const timer = setInterval(() => { ticks++ }, 0)

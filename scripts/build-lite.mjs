@@ -15,6 +15,7 @@ function run(script, ...args) {
 run('scripts/verify-workspace.mjs')
 run('scripts/verify-gradle-wrapper.mjs')
 run('scripts/prepare-bundled-studios.mjs')
+run('scripts/build-feature-plugins.mjs', '--only=testing,shader-testing')
 run(path.join(path.dirname(require.resolve('electron-vite/package.json')), 'bin/electron-vite.js'), 'build', '--outDir', 'out-lite')
 if (process.argv.includes('--package')) {
   run(require.resolve('electron-builder/cli.js'), '--config', 'build/lite.cjs', '--win', '--dir', '--x64', '--publish', 'never')

@@ -1,22 +1,61 @@
 import { useEffect, useRef, useState } from 'react'
 import { readSurfaceAiSelection, type SurfaceAiSelection } from '../../shared/aiSelection'
+import { isReasoningEffort, selectedReasoningEfforts } from '../../shared/modelReasoning'
+import type { BeginnerReasoningLevel, ReasoningEffort } from '../../shared/types'
 
-export function useSurfaceAiSelection(surface: 'workspace' | 'inspiration', project?: string, id?: string): [SurfaceAiSelection | undefined, (value: SurfaceAiSelection | undefined) => void] {
+const lastEffortKey = 'modmind-last-reasoning-effort'
+
+function readEffort(key: string): BeginnerReasoningLevel | undefined {
+  try {
+    const value = localStorage.getItem(key)
+    return value === 'auto' || isReasoningEffort(value) ? value : undefined
+  } catch { return undefined }
+}
+
+export function applyConversationEffort(selection: SurfaceAiSelection, effort?: BeginnerReasoningLevel, options?: Record<string, ReasoningEffort[]>): SurfaceAiSelection {
+  if (!effort) return selection
+  const supported = effort === 'auto' || selectedReasoningEfforts(selection.model, options).includes(effort)
+  return { ...selection, reasoningLevel: supported ? effort : 'auto' }
+}
+
+export function useSurfaceAiSelection(surface: 'workspace' | 'inspiration', project?: string, id?: string) {
   const base = 'modmind-ai-selection:' + surface
   const key = project && id ? base + ':' + JSON.stringify([project, id]) : base
   const read = (name: string): SurfaceAiSelection | undefined => {
     try { return readSurfaceAiSelection(localStorage.getItem(name)) } catch { return undefined }
   }
-  const [snapshot, setSnapshot] = useState(() => ({ key, value: read(key) ?? read(base) }))
+  const effortKey = 'modmind-reasoning-effort:' + JSON.stringify([surface, project, id])
+  const loadSelection = () => {
+    const pinned = read(key)
+    let inherited: BeginnerReasoningLevel | undefined
+    if (!pinned && key !== base) {
+      try {
+        inherited = localStorage.getItem(effortKey) === null ? readEffort(lastEffortKey) : readEffort(effortKey)
+      } catch { /* The normal settings remain usable. */ }
+    }
+    return { key, value: pinned ?? read(base), inherited }
+  }
+  const [snapshot, setSnapshot] = useState(loadSelection)
   const current = useRef(key)
   current.current = key
   const store = (value: SurfaceAiSelection | undefined): void => {
     try { if (value) localStorage.setItem(key, JSON.stringify(value)); else localStorage.removeItem(key) } catch { /* The mounted conversation retains its choice. */ }
-    if (current.current === key) setSnapshot({ key, value: value ?? read(base) })
+    if (!value) {
+      try { localStorage.setItem(effortKey, 'settings'); localStorage.removeItem(lastEffortKey) } catch { /* Storage may be unavailable. */ }
+    }
+    if (current.current === key) setSnapshot({ key, value: value ?? read(base), inherited: undefined })
   }
   useEffect(() => {
     let disposed = false
-    const reload = (): void => { if (!disposed) setSnapshot({ key, value: read(key) ?? read(base) }) }
+    const reload = (): void => {
+      if (disposed) return
+      const next = loadSelection()
+      // Snapshot the inherited level once. A choice in another chat must not change this one.
+      if (key !== base) {
+        try { if (localStorage.getItem(effortKey) === null) localStorage.setItem(effortKey, next.inherited ?? 'settings') } catch { /* Optional local preference. */ }
+      }
+      setSnapshot(next)
+    }
     reload()
     const defaults = (selection?: SurfaceAiSelection): void => {
       if (disposed) return
@@ -31,7 +70,12 @@ export function useSurfaceAiSelection(surface: 'workspace' | 'inspiration', proj
     window.addEventListener('storage', reload)
     return () => { disposed = true; off?.(); window.removeEventListener('modmind-ai-defaults-applied', reload); window.removeEventListener('storage', reload) }
   }, [key, base])
-  return [snapshot.key === key ? snapshot.value : read(key) ?? read(base), store]
+  const chooseEffort = (selection: SurfaceAiSelection, level: BeginnerReasoningLevel): void => {
+    try { localStorage.setItem(lastEffortKey, level); localStorage.setItem(effortKey, level) } catch { /* Keep the in-memory selection. */ }
+    store({ ...selection, reasoningLevel: level })
+  }
+  const active = snapshot.key === key ? snapshot : loadSelection()
+  return [active.value, store, active.inherited, chooseEffort] as const
 }
 
 export function resetSurfaceAiSelections(): void {

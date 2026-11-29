@@ -4,7 +4,7 @@ import os from 'node:os'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createStoredZip } from './bedrockAddon'
 import { matchingInstances, testJarName } from './localLauncherInstances'
-import { registerLocalLauncherIpc } from './localLauncherIpc'
+import { launchLocalTest, localLauncherTrialState, registerLocalLauncherIpc, selectedLocalLauncher } from './localLauncherIpc'
 import type { ProjectInfo } from '../shared/types'
 import type { LocalLauncherAction, LocalLauncherState } from '../shared/localLauncher'
 
@@ -81,4 +81,34 @@ it('matches metadata, handles shared/custom directories and leaves a conflicting
   await fs.copyFile(f.source, userMod)
   await expect(f.call({ op: 'sync' })).rejects.toThrow('同 ID')
   expect(await fs.readFile(userMod)).toEqual(await fs.readFile(f.source))
+})
+
+it('keeps AI launcher selection project-scoped and falls back when the selected executable disappears', async () => {
+  const f = await setup()
+  expect((await f.call({ op: 'state' })).environment).toBe('builtin')
+  await expect(f.call({ op: 'environment', environment: 'local' })).rejects.toThrow('选择 PCL')
+  f.pick(f.shortcut)
+  await f.call({ op: 'launcher', kind: 'PCL' })
+  await f.call({ op: 'layout', layout: 'isolated' })
+  expect(await selectedLocalLauncher(f.project)).toBeUndefined()
+  expect((await f.call({ op: 'environment', environment: 'local' })).environment).toBe('local')
+  const selection = (await selectedLocalLauncher(f.project))!
+  expect(await selectedLocalLauncher({ ...f.project, path: f.root })).toBeUndefined()
+  expect(await selectedLocalLauncher({ ...f.project, minecraftVersion: '1.20.2' })).toBeUndefined()
+  const log = path.join(selection.game, 'logs', 'latest.log')
+  await fs.mkdir(path.dirname(log), { recursive: true })
+  const previous = 'Loading Minecraft 1.21.1 with Fabric\nSound engine started\n'
+  await fs.writeFile(log, previous)
+  const receipt = await launchLocalTest(f.project, selection, f.source)
+  expect(receipt).toMatchObject({ status: 'launcher-opened', visualVerified: false, gameplayVerified: false, instance: f.profile })
+  expect(native.open).toHaveBeenCalledTimes(1)
+  expect((await localLauncherTrialState(selection)).status).toBe('waiting-for-game')
+  await fs.appendFile(log, previous)
+  expect(await localLauncherTrialState(selection)).toMatchObject({ status: 'client-started', gameplayVerified: false })
+  await f.call({ op: 'environment', environment: 'builtin' })
+  await expect(launchLocalTest(f.project, selection, f.source)).rejects.toThrow('配置已变更')
+  await f.call({ op: 'environment', environment: 'local' })
+  await fs.unlink(f.shortcut)
+  expect(await selectedLocalLauncher(f.project)).toBeUndefined()
+  expect((await f.call({ op: 'state' })).environment).toBe('builtin')
 })

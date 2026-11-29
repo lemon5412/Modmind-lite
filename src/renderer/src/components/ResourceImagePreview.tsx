@@ -11,7 +11,10 @@ export default function ResourceImagePreview({ src, name, imageOnly = false }: {
   const [error, setError] = useState(false)
   const fit = (width = size.width, height = size.height): void => {
     const bounds = viewport.current?.getBoundingClientRect()
-    if (bounds && width && height) transform.current?.centerView(Math.min(16, (bounds.width - 40) / width, (bounds.height - 40) / height), 0)
+    if (!bounds || !width || !height) return
+    const inset = imageOnly ? Math.min(64, Math.min(bounds.width, bounds.height) * .06) : 20
+    const maxFit = imageOnly ? Math.min(16, Math.max(1, 320 / Math.max(width, height))) : 16
+    transform.current?.centerView(Math.min(maxFit, (bounds.width - 2 * inset) / width, (bounds.height - 2 * inset) / height), 0)
   }
   return <div className="resource-image-preview">
     {!imageOnly && <div className="resource-preview-controls">

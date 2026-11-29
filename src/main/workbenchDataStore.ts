@@ -10,7 +10,7 @@ import type { ConversationEventRecord, WorkbenchDataReadResult, WorkbenchDataWri
 import { isMissingFileError, retryTransientFileLock } from './fileLockRetry'
 import { ReadableWorkbenchJournal } from './readableWorkbenchJournal'
 import { compactLegacyJournal } from './compactConversationJournal'
-import { compactJournalLines, expandJournalLine, packReplayLines } from './conversationJournalCodec'
+import { compactJournalLines, expandJournalLine, formatConversationLines, packReplayLines } from './conversationJournalCodec'
 import { ConversationJournalIndex, conversationEventVersionKey, journalEvent } from './conversationJournalIndex'
 import { validateLargeWorkbenchJson } from './workbenchJsonValidation'
 import { withProjectMutation } from './projectMutation'
@@ -176,7 +176,7 @@ async function appendDurable(target: string, content: string, indexed?: Conversa
   await fs.mkdir(path.dirname(target), { recursive: true })
   await withJournalLock(target, async () => {
     await display?.prepare()
-    if (compact) await compactLegacyJournal(target, endOfTurn)
+    if (compact) await compactLegacyJournal(target, endOfTurn, path.basename(path.dirname(target)) === 'conversations-v3')
     const handle = await fs.open(target, 'a+', 0o600)
     try {
       const before = await handle.stat()
@@ -344,7 +344,7 @@ export class WorkbenchDataStore {
         return event?.kind === 'progress' && ['complete', 'error'].includes((event.payload as { stage: string })?.stage)
       })
       const blocks = compact ? compactJournalLines(rows) : rows
-      const stored = compact ? blocks.join('\n') + '\n' : line
+      const stored = compact ? formatConversationLines(blocks).join('\n') + '\n' : line
       const replay = compact ? await packReplayLines(blocks) : line
       const copies = { project: false, mirror: false, compatibility: false }
       const results = await Promise.allSettled([

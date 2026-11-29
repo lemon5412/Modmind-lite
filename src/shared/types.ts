@@ -1393,6 +1393,12 @@ export interface ConversationEventsPage {
   nextSequence: number | null
 }
 
+export interface ActiveTurnInput {
+  text: string
+  attachments?: AiAttachment[]
+  expectedTurnId?: string
+}
+
 export interface WorkbenchQueuedTurn {
   /** Captured by the main process from the owning run. */
   route?: Pick<AiCreateCodeOptions, 'workbenchPhase' | 'modelSelection' | 'workbenchFeatures'> & { backend: CodingBackend; profile: AiExecutionProfile }
@@ -1522,6 +1528,7 @@ export interface AiPlan {
 }
 
 export interface CodingResult extends AiPlan {
+  inspirationArtifact?: import('./inspirationSubmission').InspirationArtifact
   snapshot: SnapshotInfo
   changedFiles: string[]
   intent?: 'engineering' | 'informational'
@@ -1651,6 +1658,7 @@ export interface ModMindApi {
     checkForUpdates: () => Promise<AppVersionCheckResult | null>
     getUpdateState: () => Promise<AppUpdateState>
     downloadUpdate: () => Promise<AppUpdateState>
+    downloadPortableUpdate: (version: string) => Promise<boolean>
     installUpdate: () => Promise<boolean>
     updateNow: () => Promise<AppUpdateState>
     reinstallLatest: (confirmed: true) => Promise<AppUpdateState | null>
@@ -1946,6 +1954,7 @@ export interface ModMindApi {
     clearQuotaCredentials: () => Promise<void>
     onTaskStateChanged?: (listener: (projectPath: string, revision: number) => void) => () => void
     getRecovery: (projectPath?: string, conversationId?: string) => Promise<AiRecoveryInfo>
+    steer: (projectPath: string, conversationId: string, generation: number, input: ActiveTurnInput) => Promise<{ historyWarning?: string }>
     followups: (projectPath: string, conversationId: string, generation: number, action: 'list' | 'add' | 'remove' | 'send', value?: WorkbenchQueuedTurn | string) => Promise<WorkbenchQueuedTurn[]>
     getProjectTaskState: (projectPath?: string, conversationId?: string) => Promise<AiProjectTaskState>
     updateModelSelection: (selection: import('./aiSelection').SurfaceAiSelection, target: { projectPath: string; surface: 'workspace' | 'inspiration'; conversationId: string }) => Promise<{ updated: boolean }>

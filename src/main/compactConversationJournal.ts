@@ -2,13 +2,13 @@ import { createReadStream, promises as fs } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { compactJournalLines, expandJournalLine } from './conversationJournalCodec'
+import { compactJournalLines, expandJournalLine, formatConversationLines } from './conversationJournalCodec'
 
 const marker = '{"journalFormat":2}'
 const compactedSizes = new Map<string, number>()
 
 /** Caller holds this replica's journal lock. The old inode survives until a verified replacement is ready. */
-export async function compactLegacyJournal(target: string, endOfTurn = false): Promise<void> {
+export async function compactLegacyJournal(target: string, endOfTurn = false, readableCopy = false): Promise<void> {
   const file = await fs.open(target, 'r').catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error
   })
@@ -34,7 +34,8 @@ export async function compactLegacyJournal(target: string, endOfTurn = false): P
       let rows: string[] = [], bytes = 0
       async function flush(): Promise<void> {
         if (!rows.length) return
-        const packed = compactJournalLines(rows)
+        const blocks = compactJournalLines(rows)
+        const packed = readableCopy ? formatConversationLines(blocks) : blocks
         const restored = packed.flatMap(expandJournalLine)
         if (restored.length !== rows.length || restored.some((line, i) => line !== rows[i] && !isDeepStrictEqual(JSON.parse(line), JSON.parse(rows[i])))) throw new Error('对话日志还原校验失败')
         await out.writeFile(packed.join('\n') + '\n')

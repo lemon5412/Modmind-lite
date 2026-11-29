@@ -3,11 +3,13 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Box, Check, Image, Monitor, SlidersHorizontal, Terminal, Users } from 'lucide-react'
 import { WORKBENCH_FEATURES, type WorkbenchFeatures } from '../../../shared/workbenchFeatures'
 import { useWorkbenchPopover } from '../useWorkbenchPopover'
+import type { GameTestEnvironment, LocalLauncherState } from '../../../shared/localLauncher'
 import './workbench-feature-controls.css'
 
 const icons = { renderedTesting: Monitor, headlessTesting: Terminal, imageGeneration: Image, modeling: Box, subagents: Users }
 
-export default function WorkbenchFeatureControls({ value, disabled, onChange }: {
+export default function WorkbenchFeatureControls({ value, disabled, onChange, projectPath }: {
+  projectPath?: string
   value: WorkbenchFeatures
   disabled: boolean
   onChange: (value: WorkbenchFeatures) => void
@@ -15,6 +17,25 @@ export default function WorkbenchFeatureControls({ value, disabled, onChange }: 
   const { modules } = useFeaturePlugins()
   const availableFeatures = WORKBENCH_FEATURES.filter(item => item.id !== 'imageGeneration' || Boolean(modules['image-studio']))
   const [open, setOpen] = useState(false)
+  const [profile, setProfile] = useState<LocalLauncherState>()
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    if (!open || !projectPath) return
+    let current = true
+    setProfile(undefined); setError('')
+    void window.modmind.minecraft.localLauncher(projectPath, { op: 'state' }).then(state => {
+      if (current) setProfile(state)
+    }).catch(reason => { if (current) setError(String(reason.message ?? reason)) })
+    return () => { current = false }
+  }, [open, projectPath])
+  async function chooseEnvironment(environment: GameTestEnvironment) {
+    if (!projectPath || saving) return
+    setSaving(true); setError('')
+    try { setProfile(await window.modmind.minecraft.localLauncher(projectPath, { op: 'environment', environment })) }
+    catch (reason) { setError(reason instanceof Error ? reason.message.replace(/^Error invoking remote method '[^']+': Error: /, '') : String(reason)) }
+    finally { setSaving(false) }
+  }
   const root = useRef<HTMLDivElement>(null)
   const panel = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -51,6 +72,13 @@ export default function WorkbenchFeatureControls({ value, disabled, onChange }: 
         const Icon = icons[id]
         return <button type="button" role="checkbox" aria-checked={value[id]} className={value[id] ? 'selected' : ''} key={id} disabled={disabled} onClick={() => onChange({ ...value, [id]: !value[id] })}><Icon size={16} aria-hidden="true" /><span>{label}</span><span className="workbench-feature-check" aria-hidden="true">{value[id] ? <Check size={15} strokeWidth={2.4} /> : null}</span></button>
       })}
+      {projectPath && <div className="workbench-test-environment">
+        <label>游戏测试环境<select value={profile?.environment ?? 'builtin'} disabled={!profile || saving || disabled} onChange={e => void chooseEnvironment(e.target.value as GameTestEnvironment)}>
+          <option value="builtin">内置测试</option>
+          <option value="local" disabled={Boolean(profile?.environmentHint)}>本机启动器{profile?.kind ? ' · ' + profile.kind : ''}</option>
+        </select></label>
+        {(error || profile?.environmentHint || profile?.environment === 'local') && <small role="status">{error || profile?.environmentHint || profile?.version}</small>}
+      </div>}
     </div> : null}
   </div>
 }

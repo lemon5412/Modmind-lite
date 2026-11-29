@@ -21,12 +21,12 @@
   .image-workflow-menu-panel,.image-workflow-picker-popover,
   .ftb-ctx-menu,.info-tooltip-content,.ftb-quest-node-tooltip,
   .contribution-dialog,.plugin-developer-drawer,.modmind-tutorial-popover
-) {
+):not(:where(.chat-image-lightbox)) {
   background:var(--mm-floating-surface);
   -webkit-backdrop-filter:var(--mm-floating-filter);
   backdrop-filter:var(--mm-floating-filter);
 }
-:root body dialog::backdrop {
+:root body dialog:not(:where(.chat-image-lightbox))::backdrop {
   -webkit-backdrop-filter:var(--mm-floating-scrim-filter);
   backdrop-filter:var(--mm-floating-scrim-filter);
 }

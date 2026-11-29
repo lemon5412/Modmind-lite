@@ -49,9 +49,12 @@ function TimelineRow({ item, onOpenFile }: { item: WorkbenchTimelineItem; onOpen
       files: [{ path: file.path, operation: 'edit' as const, added: file.added, removed: file.removed }],
       output: [...file.additions.map(line => '+ ' + line), ...file.removals.map(line => '- ' + line)].join('\n') }
   }))} />
-  if (item.kind === 'answer' || item.kind === 'response') return item.content
-    ? <AgentMessage role="assistant" time={item.time}><ReplyMarkdown content={item.content} className="agent-markdown" /></AgentMessage>
+  if (item.kind === 'answer' || item.kind === 'response') {
+    const content = item.content.replace(/^\s*MODMIND_(?:ACCEPTED|DRAFT)\s*$/gm, '').trim()
+    return content
+    ? <AgentMessage role="assistant" time={item.time}><ReplyMarkdown content={content} className="agent-markdown" /></AgentMessage>
     : null
+  }
   if (item.kind === 'error' || item.kind === 'warning') return <div className={`agent-notice ${item.kind}`}>
     <CircleAlert size={14} /><div><span>{item.content.split('\n')[0]}</span></div>
   </div>

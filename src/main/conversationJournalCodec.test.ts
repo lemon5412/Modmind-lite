@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { expect, it } from 'vitest'
 import { compactLegacyJournal } from './compactConversationJournal'
-import { compactJournalLines, expandJournalLine } from './conversationJournalCodec'
+import { compactJournalLines, expandJournalLine, formatConversationLines } from './conversationJournalCodec'
 
 function record(i: number) {
   return { conversationId: 'idea', generation: 0, turnId: 'turn', eventId: 'id-' + (i % 20), sequence: i,
@@ -37,4 +37,17 @@ it('consolidates separate live appends and mixed old/new journals while preservi
       expect(decoded.map(row => JSON.parse(row))).toEqual(rows.map(row => JSON.parse(row)))
     }
   } finally { await fs.rm(root, { recursive: true, force: true }) }
+})
+
+it('keeps readable records and short clocks lossless alongside earlier formats', () => {
+  const events = Array.from({length: 12}, (_, i) => {
+    const item = record(i)
+    const time = new Date(1_700_000_000_000 + i * 7).toISOString()
+    return JSON.stringify({ ...item, time, payload: { ...item.payload, conversationId: item.conversationId,
+      turnId: item.turnId, time, kind: i < 8 ? 'delta' : 'tool' } })
+  })
+  const lines = formatConversationLines(compactJournalLines(events))
+  expect(lines[0]).toContain('"clock":')
+  expect(lines.at(-1)).toContain('"事件":"工具"')
+  expect(lines.flatMap(expandJournalLine).map(line => JSON.parse(line))).toEqual(events.map(line => JSON.parse(line)))
 })

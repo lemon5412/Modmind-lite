@@ -1,3 +1,4 @@
+import { syncPreparedText } from './preparationFiles'
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -204,11 +205,7 @@ async function writeCodexConfig(configPath: string, config: CodexServerConfig): 
   const catalog = await prepareCodexModelCatalog(path.dirname(configPath), config.model, options)
   const autoCompactTokenLimit = resolveCodexAutoCompactTokenLimit(config.model, options, config.autoCompactTokenLimit)
   const desired = codexConfigText(config, catalog.path, autoCompactTokenLimit)
-  const current = await fs.readFile(configPath, 'utf8').catch(() => '')
-  if (current === desired) return catalog.changed
-  await fs.mkdir(path.dirname(configPath), {recursive: true})
-  await fs.writeFile(configPath, desired, 'utf8')
-  return true
+  return await syncPreparedText(configPath, desired) || catalog.changed
 }
 
 async function syncBundledSkills(sourceDirectory: string | undefined, home: string, names?: readonly string[], directories?: readonly string[]): Promise<boolean> {

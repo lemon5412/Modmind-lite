@@ -51,6 +51,8 @@ describe('minimal workbench phases', () => {
     expect(workbenchFlowBackend('codex', true)).toBe('quota')
     expect(workbenchFlowBackend('codex', false)).toBe('codex')
     expect(workbenchFlowBackend('quota', false)).toBe('quota')
+    expect(workbenchFlowBackend('quota', true, 'codex')).toBe('codex')
+    expect(workbenchFlowBackend('codex', false, 'quota')).toBe('quota')
   })
 
   it('hands off the conversation and actual project context without claiming discussion made changes', () => {

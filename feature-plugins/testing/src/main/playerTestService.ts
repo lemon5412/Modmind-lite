@@ -29,7 +29,7 @@ export class PlayerTestService {
     await this.dependencies.background?.projectChanged(projectPath)
     if ((this.session || this.preparation.id) && !this.preparation.belongsTo(projectPath)) await this.stop()
   }
-  constructor(private dependencies: { server: () => LocalServerManager; headless: () => HeadlessMcService; currentProject: () => ProjectInfo | null; javaPreferences: () => Promise<import('../../../../src/shared/types').AgentSettings['javaPreferences']>; onEvent?: (event: import('../../../../src/shared/minecraft').MinecraftRuntimeEvent) => void; native?: NativeMinecraftTestService; background?: BackgroundMinecraftTestService }) {}
+  constructor(private dependencies: { selectedLocalClient?: ConstructorParameters<typeof MinecraftRuntimeManager>[0]['selectedLocalClient']; server: () => LocalServerManager; headless: () => HeadlessMcService; currentProject: () => ProjectInfo | null; javaPreferences: () => Promise<import('../../../../src/shared/types').AgentSettings['javaPreferences']>; onEvent?: (event: import('../../../../src/shared/minecraft').MinecraftRuntimeEvent) => void; native?: NativeMinecraftTestService; background?: BackgroundMinecraftTestService }) {}
   async stop(): Promise<void> {
     if (this.stopping) return this.stopping
     this.preparation.cancel()
@@ -178,7 +178,7 @@ export class PlayerTestService {
       const clientProject: ProjectInfo = project.kind === 'server-plugin'
         ? { ...project, kind: 'modpack', loader: 'fabric', loaderVersion: undefined, apiVersion: undefined, path: directory, toolDataDirectory: '.modmind' }
         : { ...project, path: directory, toolDataDirectory: '.modmind' }
-      const runtime = new MinecraftRuntimeManager({ getProject: () => clientProject, onState: () => undefined, onEvent: event => this.dependencies.onEvent?.(event), getJavaPreference: this.dependencies.javaPreferences })
+      const runtime = new MinecraftRuntimeManager({ selectedLocalClient: () => this.dependencies.selectedLocalClient?.(project), getProject: () => clientProject, onState: () => undefined, onEvent: event => this.dependencies.onEvent?.(event), getJavaPreference: this.dependencies.javaPreferences })
       const prepared = await runtime.prepare(combined)
       if (!prepared.javaPath || !prepared.loaderVersionId) throw new Error('测试客户端运行时未准备好')
       const game = path.join(directory, 'game'); const mods = path.join(game, 'mods')

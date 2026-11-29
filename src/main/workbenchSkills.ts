@@ -1,5 +1,7 @@
+import { fileStamp } from './preparationFiles'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { readProjectTextFile } from './projectTextRead'
 import { WORKBENCH_SKILL_ROUTES, workbenchAgentInstructions } from './workbenchSkillPolicy'
 
 const AGENT_BLOCK_START = '<!-- modmind:skill-routing:start -->'
@@ -24,27 +26,88 @@ async function syncAgentInstructions(targetRoot: string): Promise<void> {
   if (desired !== current) await fs.writeFile(target, desired, 'utf8')
 }
 
+const copied = new Map<string, { source: string; stamp: string; destination: string }>()
+const syncing = new Map<string, Promise<void>>()
+
+async function syncSkillDirectory(source: string, target: string): Promise<void> {
+  const dir = await fs.lstat(target).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error
+  })
+  if (dir && !dir.isDirectory()) throw new Error('技能同步目标必须是普通目录')
+  if (!dir) await fs.mkdir(target)
+  const entries = await fs.readdir(source, { withFileTypes: true })
+  for (const entry of entries) {
+    const from = path.join(source, entry.name), to = path.join(target, entry.name)
+    if (entry.isDirectory()) {
+      await syncSkillDirectory(from, to)
+      continue
+    }
+    if (!entry.isFile()) {
+      await fs.cp(from, to, { force: true })
+      continue
+    }
+    const [origin, destination] = await Promise.all([fs.stat(from), fs.lstat(to).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+    })])
+    if (destination && !destination.isFile()) throw new Error('技能文件的同步目标必须是普通文件')
+    const stamp = fileStamp(origin)
+    const cached = copied.get(to)
+    if (destination && cached?.source === from && cached.stamp === stamp && cached.destination === fileStamp(destination)) continue
+    await fs.copyFile(from, to)
+    if (copied.size >= 4096) copied.delete(copied.keys().next().value!)
+    copied.set(to, { source: from, stamp, destination: fileStamp(await fs.stat(to)) })
+  }
+}
+
 /** Only prune known bundled workflows; never remove user-authored skills. */
 export async function syncWorkbenchSkills(sourceDirectory: string, targetRoot: string, names?: readonly string[], additionalSources: readonly string[] = []): Promise<void> {
+  targetRoot = path.resolve(targetRoot)
+  const previous = syncing.get(targetRoot)
+  const sync = (async () => {
+    if (previous) await previous.catch(() => undefined)
+    await syncSelectedSkills(sourceDirectory, targetRoot, names, additionalSources)
+  })()
+  syncing.set(targetRoot, sync)
+  try { await sync } finally { if (syncing.get(targetRoot) === sync) syncing.delete(targetRoot) }
+}
+
+async function syncSelectedSkills(sourceDirectory: string, targetRoot: string, names: readonly string[] | undefined, additionalSources: readonly string[]): Promise<void> {
   await fs.mkdir(targetRoot, { recursive: true })
   const known = new Set<string>(WORKBENCH_SKILL_ROUTES.map(([name]) => name))
   const ownershipFile = path.join(path.dirname(targetRoot), `.${path.basename(targetRoot)}-modmind-skills.json`)
   const previous: unknown = await fs.readFile(ownershipFile, 'utf8').then(JSON.parse).catch(() => [])
   if (Array.isArray(previous)) for (const name of previous) if (typeof name === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(name)) known.add(name)
   if (names) {
-    for (const name of known) {
-      if (!names.includes(name)) await fs.rm(path.join(targetRoot, name), { recursive: true, force: true })
+    for (const name of await fs.readdir(targetRoot)) {
+      if (known.has(name) && !names.includes(name)) await fs.rm(path.join(targetRoot, name), { recursive: true, force: true })
     }
   }
   for (const entry of await fs.readdir(sourceDirectory, { withFileTypes: true })) {
     if (!entry.isDirectory() || names && known.has(entry.name) && !names.includes(entry.name)) continue
-    await fs.cp(path.join(sourceDirectory, entry.name), path.join(targetRoot, entry.name), { recursive: true, force: true })
+    await syncSkillDirectory(path.join(sourceDirectory, entry.name), path.join(targetRoot, entry.name))
   }
   for (const source of additionalSources) for (const entry of await fs.readdir(source, { withFileTypes: true })) {
     if (!entry.isDirectory() || !/^[a-z][a-z0-9-]{0,63}$/.test(entry.name) || names && !names.includes(entry.name)) continue
-    await fs.cp(path.join(source, entry.name), path.join(targetRoot, entry.name), { recursive: true, force: true })
+    await syncSkillDirectory(path.join(source, entry.name), path.join(targetRoot, entry.name))
     known.add(entry.name)
   }
-  await fs.writeFile(ownershipFile, JSON.stringify([...known]), 'utf8')
+  const ownership = JSON.stringify([...known])
+  if (JSON.stringify(previous) !== ownership) await fs.writeFile(ownershipFile, ownership, 'utf8')
   await syncAgentInstructions(targetRoot)
+}
+
+export async function readInspirationSkill(reference: string, allowed: readonly string[], roots: string[], startLine?: unknown, lineCount?: unknown) {
+  const parts = /^skill:([a-z][a-z0-9-]{0,63})\/(.+)$/.exec(reference)
+  if (!parts || !allowed.includes(parts[1])) throw new Error('请选择本灵感台列出的 skill')
+  const [, name, resource] = parts
+  for (const root of roots) {
+    const directory = path.join(root, name)
+    const entry = await fs.lstat(directory).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (!entry?.isDirectory() || entry.isSymbolicLink()) continue
+    const result = await readProjectTextFile({ path: directory }, resource, startLine, lineCount)
+    return { ...result, path: reference }
+  }
+  throw new Error('当前工作台尚未安装此 skill')
 }

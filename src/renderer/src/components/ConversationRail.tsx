@@ -778,7 +778,8 @@ export function ConversationRail(props: Props) {
       <PanelLeft />
     </button>
   )
-  return (
+  return <>
+    {threadPrompt}
     <div className={liteEdition ? 'mm-navigation lite-chat-navigation' : 'mm-navigation'}>
       <aside className="tool-rail conversation-rail" aria-label="主侧栏">
         <nav className="tool-rail-nav" aria-label="常驻入口">
@@ -1058,7 +1059,6 @@ export function ConversationRail(props: Props) {
             {tip.label}
           </div>
         ))}
-      {threadPrompt}
       {editing && (
         <dialog ref={dialog} className="modal" onCancel={() => setEditing(undefined)}>
           <form
@@ -1088,5 +1088,5 @@ export function ConversationRail(props: Props) {
         </div>
       )}
     </div>
-  )
+  </>
 }

@@ -19,6 +19,14 @@ describe('inspiration output settlement', () => {
     time: `2026-11-10T06:57:${String(sequence).padStart(2, '0')}Z`, payload
   })
 
+  it('keeps same-turn supplements in order before the final response across repeated replay', () => {
+    const events = [journal(1, 'same', 'user', { prompt: '原请求' }), journal(2, 'same', 'user', { prompt: '补充一', steerId: 'a' }),
+      journal(3, 'same', 'user', { prompt: '补充二', steerId: 'b' }), journal(4, 'same', 'output', { kind: 'answer', content: '完成', sessionId: 's', time: 'T' })]
+    const result = replayInspirationEvents([], events)
+    expect(result.map(row => row.content)).toEqual(['原请求', '补充一', '补充二', '完成'])
+    expect(replayInspirationEvents(result, events)).toEqual(result)
+  })
+
   it('restores remote questions and ends an older interrupted analysis without ending the active turn', () => {
     const events = [
       journal(1, 'first', 'user', { prompt: '第一次提问' }),
@@ -291,4 +299,15 @@ it('persists MCP artifacts through live completion, replay and interrupted draft
   })))
   expect(replay).toHaveLength(1)
   expect(replay[0]).toMatchObject({ content: '已整理要求', status: 'completed', inspirationArtifact: { workflow, finalized: true } })
+})
+
+
+it('keeps host confirmation when the final text has a newer sequence or a draft arrives late', () => {
+  const workflow = { version: 1 as const, reply: '', prompt: { state: 'ready' as const, text: '制作冒险整合包', blockingQuestionIds: [] }, questions: [], suggestions: [], knowledgeCandidates: [] }
+  const draft = { role: 'assistant' as const, status: 'completed' as const, isFinal: true, phase: 'final_answer' as const,
+    content: '已整理设计', turnId: 't', sessionId: 's', sequence: 266, inspirationArtifact: { workflow, finalized: false } }
+  const event = { kind: 'tool' as const, sessionId: 's', turnId: 't', time: 'T', sequence: 265, content: '', inspirationArtifact: { workflow, finalized: true } }
+  const confirmed = applyInspirationArtifact([draft], event)
+  expect(confirmed[0]).toMatchObject({ sequence: 266, content: draft.content, inspirationArtifact: { finalized: true } })
+  expect(applyInspirationArtifact(confirmed, { ...event, sequence: undefined, inspirationArtifact: draft.inspirationArtifact })).toEqual(confirmed)
 })

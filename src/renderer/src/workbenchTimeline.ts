@@ -858,7 +858,7 @@ function* replayWorkbenchLegacySteps(
   // Forks and migrated conversations can have older turns only in the saved view.
   let result = view.filter((item) => item.kind === 'user' ? !isWorkbenchInternalPrompt(item.content)
     : !replayedTurns.has(item.turnId ?? `turn-${item.runId}`)).map((item) => ({ ...item }))
-  const knownUsers = new Map(result.filter((item) => item.kind === 'user' && item.turnId).map((item) => [item.turnId!, item]))
+  const knownUsers = new Map(result.filter((item) => item.kind === 'user' && item.turnId && !item.id.startsWith('steer:')).map((item) => [item.turnId!, item]))
   const seenEvents = new Set<string>()
   for (const record of [...events].sort((left, right) => left.sequence - right.sequence)) {
     yield
@@ -867,6 +867,11 @@ function* replayWorkbenchLegacySteps(
     if (record.kind === 'user') {
       const payload = record.payload && typeof record.payload === 'object' ? record.payload as { prompt?: unknown } : undefined
       if (typeof payload?.prompt === 'string' && isWorkbenchInternalPrompt(payload.prompt)) continue
+      if ((record.payload as { steerId?: string })?.steerId) {
+        const id = 'steer:' + record.eventId
+        if (!result.some(row => row.id === id)) result.push({ id, kind: 'user', replay: normalizeAiTurnReplay(record.payload), content: String(payload?.prompt ?? ''), turnId: record.turnId, runId: record.runId, time: record.time, sequence: record.sequence, status: 'done' })
+        continue
+      }
       const existing = knownUsers.get(record.turnId)
       if (existing) {
         existing.sequence = record.sequence
@@ -923,13 +928,15 @@ function* replayWorkbenchSteps(
   }
   const projection = new WorkbenchReplayProjection()
   const knownUsers = new Map<string, ReplayRow>()
+  const steers = new Set<string>()
   for (const item of view) {
     yield
     if (!Number.isFinite(Date.parse(item.time))) return yield* replayWorkbenchLegacySteps(view, events, normalizeActivity, normalizeOutput, preserveRunning)
     if (item.kind === 'user' ? isWorkbenchInternalPrompt(item.content) : !incremental && turns.has(item.turnId ?? `turn-${item.runId}`)) continue
     const continues = incremental && item.kind === 'response' && events.some(record => record.kind === 'output' && record.turnId === item.turnId && (record.payload as AiOutputEvent)?.kind === 'delta' && ((record.payload as AiOutputEvent)?.streamId ?? (record.payload as AiOutputEvent)?.itemId) === (item.streamId ?? item.itemId) && record.sequence > (item.sequence ?? 0))
     const row = projection.add({ ...item, ...(continues ? { status: 'running' as const } : {}) })
-    if (item.kind === 'user' && item.turnId) knownUsers.set(item.turnId, row)
+    if (item.id.startsWith('steer:')) steers.add(item.id)
+    else if (item.kind === 'user' && item.turnId) knownUsers.set(item.turnId, row)
   }
   const seen = new Set<string>()
   for (const record of [...events].sort((a, b) => a.sequence - b.sequence)) {
@@ -939,6 +946,13 @@ function* replayWorkbenchSteps(
     if (record.kind === 'user') {
       const prompt = (record.payload as { prompt?: unknown } | undefined)?.prompt
       if (typeof prompt === 'string' && isWorkbenchInternalPrompt(prompt)) continue
+      if ((record.payload as { steerId?: string })?.steerId) {
+        const id = 'steer:' + record.eventId
+        if (steers.has(id)) continue
+        steers.add(id)
+        projection.add({ id, kind: 'user', replay: normalizeAiTurnReplay(record.payload), content: String(prompt ?? ''), turnId: record.turnId, runId: record.runId, time: record.time, sequence: record.sequence, status: 'done' })
+        continue
+      }
       const previous = knownUsers.get(record.turnId)
       if (previous) projection.replace(previous, { ...previous.item, sequence: record.sequence })
       else knownUsers.set(record.turnId, projection.add({ id: `user:${record.eventId}`, kind: 'user', content: typeof prompt === 'string' ? prompt : '', time: record.time, runId: record.runId, turnId: record.turnId, sequence: record.sequence, status: 'done' }))

@@ -1,3 +1,4 @@
+import { ComposerTextarea } from './components/ComposerTextarea'
 import { liteEdition } from '../../shared/edition'
 import type { AiSurface, ConversationSummary } from '../../shared/types'
 import { ConversationRail } from './components/ConversationRail'
@@ -78,7 +79,7 @@ import { deviceModelCatalogKey } from '../../shared/deviceModelCatalog'
 import { loadQuotaModelCatalog } from './loadQuotaModelCatalog'
 import { modelCatalogCurrent, modelCatalogFailure, type CatalogProvider } from './components/ModelCatalogRows'
 import { useLiveAiSelection } from './useLiveAiSelection'
-import { useSurfaceAiSelection, resetSurfaceAiSelections } from './useSurfaceAiSelection'
+import { applyConversationEffort, useSurfaceAiSelection, resetSurfaceAiSelections } from './useSurfaceAiSelection'
 import type { QuotaModelSelection, QuotaModelSwitchResult } from '../../shared/quotaModels'
 import { defaultAiSelection } from '../../shared/aiSelection'
 import MoreActions from './components/MoreActions'
@@ -1266,6 +1267,7 @@ export function InspirationWorkspace({ project, visible, deviceState, codingBack
   const [attachments, setAttachments] = useState<AiAttachment[]>([])
   const localRuns = useRef(new Map<string, { sessionId: string; started: number; stopping: boolean; answered: boolean }>())
   const [, updateRuns] = useState(0)
+  const steeringInspiration = useRef(false)
   const currentRun = localRuns.current.get(activeConversationId)
   const busy = Boolean(currentRun)
   const composerDrafts = useRef(new Map<string, { text: string; attachments: AiAttachment[] }>())
@@ -1277,10 +1279,11 @@ export function InspirationWorkspace({ project, visible, deviceState, codingBack
   }
   const inspirationCacheScopeRef = useRef({ visible, busy, activeConversationId })
   inspirationCacheScopeRef.current = { visible, busy, activeConversationId }
-  const [aiOverride, setAiOverride] = useSurfaceAiSelection('inspiration', project.path, activeConversationId)
+  const [aiOverride, setAiOverride, inspirationEffort, chooseInspirationEffort] = useSurfaceAiSelection('inspiration', project.path, activeConversationId)
   const defaultBackend = codingBackend
   const activeAiOverride = aiOverride?.backend === defaultBackend ? aiOverride : undefined
-  const aiSelection = activeAiOverride ?? defaultAiSelection(defaultBackend, aiDefaults ?? { model: '', reasoningLevel: 'auto', fastMode: false }, externalAgents)
+  const aiSelection = applyConversationEffort(activeAiOverride ?? defaultAiSelection(defaultBackend, aiDefaults ?? { model: '', reasoningLevel: 'auto', fastMode: false }, externalAgents),
+    inspirationEffort, defaultBackend === 'quota' ? aiDefaults?.reasoningEffortOptions : externalAgents?.codex?.reasoningEffortOptions)
   const aiAllowedEfforts = aiSelection.backend === 'quota' ? selectedReasoningEfforts(aiSelection.model, aiDefaults?.reasoningEffortOptions)
     : aiSelection.backend === 'codex' ? selectedReasoningEfforts(aiSelection.model, externalAgents?.codex?.reasoningEffortOptions) : undefined
   const [independentModels, setIndependentModels] = useState<{ backend: string; models: AiModelInfo[]; providers?: CatalogProvider[] }>({ backend: '', models: [] })
@@ -1349,7 +1352,7 @@ export function InspirationWorkspace({ project, visible, deviceState, codingBack
     finally { if (refresh) { inspirationDiscoveryRef.current = false; setAiModelScanning(false) } }
   }
   useEffect(() => { if (visible) void scanInspirationAi() }, [visible, aiSelection.backend, defaultModels, defaultProviders])
-  const attachmentInput = useAiAttachments({ attachments, onChange: setAttachments, projectPath: project.path, conversationId: activeConversationId, disabled: busy || historyBusy || !visible || !hydrated })
+  const attachmentInput = useAiAttachments({ attachments, onChange: setAttachments, projectPath: project.path, conversationId: activeConversationId, disabled: historyBusy || !visible || !hydrated })
   const [thinkingSeconds, setThinkingSeconds] = useState(0)
   const [persistenceWarning, setPersistenceWarning] = useState('')
   const [attachmentReplayWarning, setAttachmentReplayWarning] = useState('')
@@ -1863,6 +1866,23 @@ export function InspirationWorkspace({ project, visible, deviceState, codingBack
 
   const send = async (value = draft): Promise<void> => {
     if (mokoIntro?.active && mokoInputConversation !== activeConversationId) return
+    if (currentRun) {
+      const generation = conversationGenerationRef.current.get(activeConversationId)
+      if (generation === undefined || steeringInspiration.current || currentRun.stopping || historyBusy || attachmentInput.isBusy() || !(value.trim() || attachments.length)) return
+      steeringInspiration.current = true
+      try {
+        const { historyWarning } = await window.modmind.ai.steer(project.path, activeConversationId, generation, {
+          expectedTurnId: 'turn-' + currentRun.sessionId, text: value.trim(), attachments
+        })
+        if (historyWarning) setPersistenceWarning(historyWarning)
+        if (activeInspirationConversationIdRef.current === activeConversationId) {
+          setDraft(current => current === value ? '' : current)
+          setAttachments(current => current.filter(file => !attachments.some(sent => sent.id === file.id)))
+        }
+      } catch (error) { setPersistenceWarning(errorMessage(error)) }
+      finally { steeringInspiration.current = false }
+      return
+    }
     if (inspirationSwitchRef.current) {
       if (inspirationWaitingRef.current) return
       inspirationWaitingRef.current = true
@@ -1996,9 +2016,14 @@ export function InspirationWorkspace({ project, visible, deviceState, codingBack
       if (reply && !run.answered) {
         run.answered = true
         updateConversationMessages(conversationId, (current) => settleInspirationReply(current, sessionId, reply, ''))
-      } else if (!reply && !run.answered) {
+      } else if (!reply && !run.answered && !result.inspirationArtifact?.finalized) {
         updateConversationMessages(conversationId, (current) => settleInspirationReply(current, sessionId, '', '上游模型完成了请求，但没有返回可显示的回答。灵感台没有把状态信息当作答案，请重试。'))
       }
+      // The IPC result can arrive before the journal publishes its final artifact event.
+      if (result.inspirationArtifact) updateConversationMessages(conversationId, current => applyInspirationArtifact(current, {
+        kind: 'tool', content: '', time: new Date().toISOString(), turnId: `turn-${sessionId}`, sessionId,
+        generation: conversationGeneration, inspirationArtifact: result.inspirationArtifact
+      }))
       if (reply && baseMessages.every(message => message.role !== 'user')) {
         void window.modmind.conversations.generateTitle(project.path, conversationId, content, reply, selectedBackend, activeAiOverride).then(document => {
           setConversations(current => current.map(entry => entry.id === conversationId && entry.titleSource !== 'manual'
@@ -2119,7 +2144,7 @@ export function InspirationWorkspace({ project, visible, deviceState, codingBack
           {historyLoadError ? <div className="inspiration-history-status" role="alert">{historyLoadError}<button type="button" onClick={() => setHistoryLoadRetry(value => value + 1)}>重新加载</button></div> : null}
           {readingHistory && <span className="visually-hidden" role="status">正在读取对话</span>}
           {visibleInspirationRows.length ? <ConversationTimeline describe={describeIdeaRow} conversationId={activeConversationId} key={`${project.path}:${activeConversationId}`} surface="inspiration" projectPath={project.path} rows={visibleInspirationRows} isUserRow={row => row.kind === 'message' && row.message.role === 'user'} footer={busy ? <div className="inspiration-thinking-status" role="status"><span>灵感台处理中</span><time>{thinkingSeconds}s</time></div> : null} renderRow={(row) => {
-              if (row.kind === 'tool-group') return <AgentActivityList items={inspirationActivityRows(row.items)} key={row.id} />
+              if (row.kind === 'tool-group') return <AgentActivityList preparation={row.preparation} items={inspirationActivityRows(row.items)} key={row.id} />
               if (row.kind === 'reasoning') return <AgentReasoning reasoning={row.message.reasoning} running={busy && row.message.sessionId === currentRun?.sessionId && row.message.status === 'streaming'} startedAt={row.message.time} expandWhileRunning />
               const { message, retryPrompt } = row
               if (message.onboarding) return <MokoInspirationMessage key={row.id} message={message} active={mokoIntro?.active && row.index === messages.length - 1} />
@@ -2152,9 +2177,9 @@ export function InspirationWorkspace({ project, visible, deviceState, codingBack
           {features.autoQuestions ? <WorkbenchQuestions key={`${project.path}:${activeConversationId}:questions`} projectPath={project.path} conversationId={activeConversationId} surface="inspiration" onDraft={text => setDraft(current => [current, text].filter(Boolean).join('\n\n'))} /> : null}
           <div className={`inspiration-composer ai-attachment-dropzone${attachmentInput.dragging ? ' is-dragging' : ''}`} {...attachmentInput.handlers}>
             {attachmentInput.dragging ? <div className="ai-attachment-drop-hint" role="status">松开即可添加文件、图片或文件夹</div> : null}
-            <AttachmentImages attachments={attachments} projectPath={project.path} disabled={busy || historyBusy || !hydrated || attachmentInput.busy} onRemove={id => setAttachments(current => current.filter(item => item.id !== id))} />
-            <textarea value={draft} disabled={busy || historyBusy || !hydrated} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter' && !(event.shiftKey || event.ctrlKey || event.metaKey)) { event.preventDefault(); void send() } }} aria-label="灵感提问" placeholder="一个念头、一个问题，都可以从这里开始…" />
-             <div className="inspiration-composer-actions"><InspirationFeatureControls value={features} disabled={busy || historyBusy || !hydrated || !visible} onChange={changeFeatures} /><ProjectKnowledgeButton onOpen={() => onOpenProjectKnowledge()} disabled={attachmentInput.busy} />{composerActions}<AiAttachmentPicker attachments={attachments} onChange={setAttachments} disabled={busy || historyBusy || !hydrated} controller={attachmentInput} /><div className="inspiration-ai-actions">{liteEdition && <ReadOnlyPermission />}<ComposerAiControl routeChoiceScope="inspiration" model={aiSelection.model} account={aiSelection.account} group={aiSelection.group} effort={aiSelection.reasoningLevel} models={aiModels} connectedProviders={aiProviders} scanning={aiModelScanning} allowedEfforts={aiAllowedEfforts} switching={aiModelSwitching} message={aiScanMessage} onCancelWaiting={() => { inspirationWaitToken.current++; setAiScanMessage('') }} disabled={historyBusy} onReset={() => { setAiOverride(undefined) }} onModelChange={(model, option) => selectInspirationModel(model, option)} onEffortChange={reasoningLevel => setAiOverride({ ...aiSelection, reasoningLevel })} onRefresh={() => void scanInspirationAi(true)} /><ContextUsage usage={inspirationUsage} projectPath={project.path} conversationId={activeConversationId} busy={busy}>
+            <AttachmentImages attachments={attachments} projectPath={project.path} disabled={historyBusy || !hydrated || attachmentInput.busy} onRemove={id => setAttachments(current => current.filter(item => item.id !== id))} />
+            <ComposerTextarea value={draft} disabled={historyBusy || !hydrated} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => { if (event.nativeEvent.isComposing || event.keyCode === 229) return; if (event.key === 'Enter' && !(event.shiftKey || event.ctrlKey || event.metaKey)) { event.preventDefault(); void send() } }} aria-label="灵感提问" placeholder={busy ? "补充要求，发送给正在工作的 AI" : "一个念头、一个问题，都可以从这里开始…"} />
+             <div className="inspiration-composer-actions"><InspirationFeatureControls value={features} disabled={busy || historyBusy || !hydrated || !visible} onChange={changeFeatures} /><ProjectKnowledgeButton onOpen={() => onOpenProjectKnowledge()} disabled={attachmentInput.busy} />{composerActions}<AiAttachmentPicker attachments={attachments} onChange={setAttachments} disabled={historyBusy || !hydrated} controller={attachmentInput} /><div className="inspiration-ai-actions">{liteEdition && <ReadOnlyPermission />}<ComposerAiControl routeChoiceScope="inspiration" model={aiSelection.model} account={aiSelection.account} group={aiSelection.group} effort={aiSelection.reasoningLevel} models={aiModels} connectedProviders={aiProviders} scanning={aiModelScanning} allowedEfforts={aiAllowedEfforts} switching={aiModelSwitching} message={aiScanMessage} onCancelWaiting={() => { inspirationWaitToken.current++; setAiScanMessage('') }} disabled={historyBusy} onReset={() => { setAiOverride(undefined) }} onModelChange={(model, option) => selectInspirationModel(model, option)} onEffortChange={level => chooseInspirationEffort(aiSelection, level)} onRefresh={() => void scanInspirationAi(true)} />{busy && (draft.trim() || attachments.length > 0) && <button type="button" className="agent-mode-pill" onClick={() => void send()}>发送补充</button>}<ContextUsage usage={inspirationUsage} projectPath={project.path} conversationId={activeConversationId} busy={busy}>
               <button
                 type="button"
                 className={`agent-send-button${busy ? ' stop' : ''}`}
@@ -3039,9 +3064,14 @@ export default function App(): React.JSX.Element {
   const [deviceAccountOpen, setDeviceAccountOpen] = useState(false)
   const accountProfile = useAccountProfile(deviceState, deviceAccountOpen)
   const [beginnerAiPreferences, setBeginnerAiPreferences] = useState<BeginnerAiPreferences>({ model: 'gpt-5.6-sol', reasoningLevel: 'auto', fastMode: false })
-  const [workbenchAiOverride, setWorkbenchAiOverride] = useSurfaceAiSelection('workspace', project?.path, activeWorkbenchConversationId)
-  const workbenchDefaultBackend = workbenchAiOverride?.backend ?? settings.codingBackend
-  const workbenchAiSelection = workbenchAiOverride?.backend === workbenchDefaultBackend ? workbenchAiOverride : defaultAiSelection(workbenchDefaultBackend, beginnerAiPreferences, settings.externalAgents)
+  const [workbenchAiOverride, setWorkbenchAiOverride, workbenchEffort, chooseWorkbenchEffort] = useSurfaceAiSelection('workspace', project?.path, activeWorkbenchConversationId)
+  const currentWorkbenchConversation = workbenchConversations.find(item => item.id === activeWorkbenchConversationId)
+  const reviewWorkbenchConversation = currentWorkbenchConversation?.purpose === 'review' || currentWorkbenchConversation?.purpose === 'collaboration-review'
+  const legacyBeginnerConversation = !reviewWorkbenchConversation && currentWorkbenchConversation?.agentMode === 'beginner'
+  const workbenchDefaultBackend = workbenchFlowBackend(settings.codingBackend, Boolean(project?.draft) && !legacyBeginnerConversation, workbenchAiOverride?.backend)
+  const effectiveWorkbenchBackend = (planning ? runningBackend : aiRecovery?.backend) ?? workbenchDefaultBackend
+  const workbenchAiSelection = applyConversationEffort(workbenchAiOverride?.backend === workbenchDefaultBackend ? workbenchAiOverride : defaultAiSelection(workbenchDefaultBackend, beginnerAiPreferences, settings.externalAgents),
+    workbenchEffort, workbenchDefaultBackend === 'quota' ? beginnerAiPreferences.reasoningEffortOptions : settings.externalAgents?.codex?.reasoningEffortOptions)
   const workbenchSelectionRef = useRef(workbenchAiSelection)
   workbenchSelectionRef.current = workbenchAiSelection
   const workbenchModelSwitchRef = useRef<Promise<boolean> | null>(null)
@@ -4113,7 +4143,10 @@ export default function App(): React.JSX.Element {
     setUpdateInfo(null)
     setUpdateDownloadedOpen(false)
     setUpdateActionBusy(true)
-    void window.modmind.app.downloadUpdate()
+    const download = liteEdition && updateInfo
+      ? window.modmind.app.downloadPortableUpdate(updateInfo.latestVersion)
+      : window.modmind.app.downloadUpdate()
+    void download
       .catch((error) => setNotice(`更新下载失败：${errorMessage(error)}`))
       .finally(() => setUpdateActionBusy(false))
   }
@@ -4789,14 +4822,14 @@ export default function App(): React.JSX.Element {
     queued?: { turn: QueuedTurn; accepted: () => void }
   ): Promise<void> => {
     if (queued && aiTimelineRef.current.some(item => item.runId === queued.turn.id && item.kind === 'user')) { queued.accepted(); return }
-    const requestAiSelection = workbenchSelectionRef.current
+    const composerSelection = workbenchSelectionRef.current
     const submittedPrompt = initialPrompt ?? (phase === 'engineering' ? '开始制作' : prompt)
     const submittedAttachments = queued ? queued.turn.attachments ?? [] : aiAttachments
     if ((!submittedPrompt.trim() && !submittedAttachments.length) || !project || savingAiPreferences || cancellations.current.has(JSON.stringify([project?.path, activeWorkbenchConversationId]))) return
     let taskProject = project
-    const purpose = workbenchConversations.find(item => item.id === activeWorkbenchConversationId)?.purpose
-    const reviewConversation = purpose === 'review' || purpose === 'collaboration-review'
-    const legacyBeginnerAgent = !reviewConversation && workbenchConversations.find(item => item.id === activeWorkbenchConversationId)?.agentMode === 'beginner'
+    const purpose = currentWorkbenchConversation?.purpose
+    const reviewConversation = reviewWorkbenchConversation
+    const legacyBeginnerAgent = legacyBeginnerConversation
     let discussion = reviewConversation || (purpose === 'discussion' && phase !== 'engineering') || isWorkbenchDiscussion(project, phase, legacyBeginnerAgent)
     const taskProjectPath = project.path
     if (!aiOutputHistoryKey || aiHistoryLoadedKey !== aiOutputHistoryKey || workbenchPersistenceState === 'loading' || workbenchPersistenceState === 'error') {
@@ -4807,7 +4840,8 @@ export default function App(): React.JSX.Element {
       setNotice('这条对话正在执行，可追加下一条消息')
       return
     }
-    const selectedBackend = workbenchFlowBackend(workbenchDefaultBackend, !legacyBeginnerAgent && (phase === 'engineering' || Boolean(project.draft)))
+    const selectedBackend = workbenchFlowBackend(workbenchDefaultBackend, !legacyBeginnerAgent && phase === 'engineering', workbenchAiOverride?.backend)
+    const requestAiSelection = composerSelection.backend === selectedBackend ? composerSelection : defaultAiSelection(selectedBackend, beginnerAiPreferences, settings.externalAgents)
     const usesQuota = selectedBackend === 'quota'
     const useManagedModel = !workbenchAiOverride && usesQuota && deviceState.provider !== 'custom' && (requestAiSelection.billing ?? deviceState.billing) !== 'free' && settingsRef.current.workbenchModelMode !== 'manual'
     if (usesQuota && deviceState.status !== 'connected') {
@@ -4819,7 +4853,7 @@ export default function App(): React.JSX.Element {
       try {
         if (deviceState.provider !== 'custom') preparedPaidRoute = await window.modmind.device.prepareModelForSend(requestAiSelection)
         if (!preparedPaidRoute) await window.modmind.beginnerCodex.prepare(taskProjectPath, requestAiSelection)
-        if (!isSourceCurrent() || JSON.stringify(workbenchSelectionRef.current) !== JSON.stringify(requestAiSelection)) return
+        if (!isSourceCurrent() || JSON.stringify(workbenchSelectionRef.current) !== JSON.stringify(composerSelection)) return
         setWorkbenchModelSwitchMessage('')
       } catch (error) {
         if (isSourceCurrent()) setWorkbenchModelSwitchMessage(modelCatalogFailure(error))
@@ -5657,8 +5691,8 @@ export default function App(): React.JSX.Element {
       return
     }
     const currentSettings = settingsRef.current
-    const currentBackend = runningBackend ?? workbenchDefaultBackend
-    if ((!planning && backend === workbenchDefaultBackend) || (planning && !switchingBackendRef.current && backend === currentBackend) || switchingBackendRef.current === backend) return
+    const currentBackend = effectiveWorkbenchBackend
+    if ((!switchingBackendRef.current && backend === currentBackend) || switchingBackendRef.current === backend) return
     const generation = backendSwitchCounterRef.current + 1
     backendSwitchCounterRef.current = generation
     backendSwitchGenerationRef.current = generation
@@ -5666,6 +5700,9 @@ export default function App(): React.JSX.Element {
     const activeConversation = workbenchConversations.find((item) => item.id === activeWorkbenchConversationId)
     if (!taskProjectPath || (!planning && !aiRecovery)) {
       setWorkbenchAiOverride(defaultAiSelection(backend, beginnerAiPreferences, currentSettings.externalAgents))
+      setNotice(backend === 'quota' && deviceState.status !== 'connected'
+        ? '本对话已选择 ModMind 引擎，连接 ModMind 账号后即可发送'
+        : `本对话已切换到 ${backend === 'quota' ? 'ModMind' : 'Codex'} 引擎，下一条消息生效`)
       return
     }
     const wasPlanning = planning
@@ -6253,8 +6290,7 @@ export default function App(): React.JSX.Element {
               onDeleteConversation={(conversationId) => deleteWorkbenchConversation(conversationId)}
               onRenameConversation={conversationId => void renameWorkbenchConversation(conversationId)}
               onTogglePinConversation={conversationId => void toggleWorkbenchPin(conversationId)}
-              backend={workbenchDefaultBackend}
-              runningBackend={runningBackend}
+              backend={effectiveWorkbenchBackend}
               switchingBackend={switchingBackend}
               onBackendChange={selectCodingBackend}
               onStart={() => void captureIdea()}
@@ -6290,7 +6326,7 @@ export default function App(): React.JSX.Element {
               modelSwitching={workbenchModelSwitching}
               modelSwitchMessage={workbenchModelSwitchMessage}
               onCancelModelWaiting={() => { workbenchWaitToken.current++; setWorkbenchModelSwitchMessage('') }}
-              onReasoningLevelChange={reasoningLevel => setWorkbenchAiOverride({ ...workbenchAiSelection, reasoningLevel })}
+              onReasoningLevelChange={level => chooseWorkbenchEffort(workbenchAiSelection, level)}
               onResetAiSelection={() => { setWorkbenchAiOverride(undefined) }}
               placeholder={workspacePromptPlaceholder}
               humanizeActivity={humanizeActivity}
@@ -6814,7 +6850,7 @@ export default function App(): React.JSX.Element {
           <p className="recovery-copy">当前版本为 {updateInfo.currentVersion}。{liteEdition ? '下载 ZIP 并完整解压到新文件夹，退出旧版后双击新文件夹中的「ModMind 极速版.exe」。' : '安装包将在后台下载，期间可以收起下载悬浮窗继续工作。'}</p>
           <div className="dialog-footer">
             <button className="secondary-button" disabled={updateActionBusy} onClick={() => setUpdateInfo(null)}>暂不下载</button>
-            {liteEdition ? <a className="primary-button" href={updateInfo.downloadUrl} target="_blank" rel="noreferrer" onClick={() => setUpdateInfo(null)}><Download size={16} />下载 Windows 便携包</a> : <button className="primary-button" disabled={updateActionBusy} onClick={downloadAppUpdate}>{updateActionBusy ? <LoaderCircle className="spin" size={16} /> : <Download size={16} />}下载更新</button>}
+            <button className="primary-button" disabled={updateActionBusy} onClick={downloadAppUpdate}>{updateActionBusy ? <LoaderCircle className="spin" size={16} /> : <Download size={16} />}{liteEdition ? '下载 Windows 便携包' : '下载更新'}</button>
           </div>
         </div>
       </div> : null}

@@ -9,6 +9,8 @@ import type { AiActivity } from '../shared/aiActivity'
 import type { AiTokenUsage } from '../shared/types'
 import { EventEmitter } from 'node:events'
 import { ReadableWorkbenchJournal } from './readableWorkbenchJournal'
+import sharp from 'sharp'
+import { DelegatedMessages, type BindDelegatedInput, type DelegatedMessage } from './delegatedMessages'
 import { pngEvidence } from './textureEvidence'
 import type { SpecialistSessionEvent, SpecialistSessionHeader, SpecialistSessionPage } from '../shared/specialistSession'
 import { specialistGapNoticePrefix } from '../shared/specialistSession'
@@ -54,6 +56,7 @@ export interface SpecialistOrder {
   light?: boolean
 }
 interface Receipt extends SpecialistOrder {
+  messages?: DelegatedMessage[]
   progress?: { stage: string; updatedAt: string; lastSuccess?: string; lastError?: string }
   turn?: string
   id: string; status: 'queued' | 'running' | 'ready' | 'draft' | 'completed' | 'failed' | 'interrupted'; startedAt: string
@@ -73,6 +76,8 @@ type ProjectFileAccess = (file: string, value?: string | Buffer) => Promise<Buff
 /** The receipt identity is visible to the worker so its own trajectory can be recorded. */
 export interface SpecialistContext extends SpecialistOrder {
   id: string; startedAt: string; model: string
+  messages?: DelegatedMessage[]
+  bindInput?: BindDelegatedInput
   projectFile?: ProjectFileAccess
 }
 export interface SpecialistRun {
@@ -129,6 +134,33 @@ export async function specialistFile(order: SpecialistOrder & Pick<SpecialistCon
     else await writeFile(workspace, file, bytes, async () => signal.throwIfAborted())
     return { path: file, ...evidence, saved: true, location: order.projectFile ? 'project' : 'draft' }
   }
+  if (input.operation === 'model-texture') {
+    const output = text(input.texturePath, 384)
+    if (order.skill !== 'modmind-blockbench-modeling' || order.projectFile || !order.outputs.includes(output) || !/\.png$/i.test(output) ||
+      !/\.bbmodel$/i.test(file) || !(order.outputs.includes(file) || order.inputs.includes(file))) throw new Error('请指定已派工的模型及 PNG 输出')
+    const source = await content(workspace, file)
+    if (!source) throw new Error('模型草稿不存在')
+    const model = JSON.parse(source.toString('utf8'))
+    const textures = Array.isArray(model.textures) ? model.textures : []
+    const index = input.textureIndex ?? (textures.length === 1 ? 0 : undefined)
+    if (typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0 || index >= textures.length) throw new Error('请选择有效的 textureIndex（从 0 开始）')
+    const texture = textures[index]
+    const embedded = typeof texture?.source === 'string' && /^data:image\/png;base64,([a-z0-9+/]+={0,2})$/i.exec(texture.source)
+    if (!embedded) throw new Error('选中的模型纹理没有内嵌 PNG')
+    let bytes: Buffer = Buffer.from(embedded[1], 'base64')
+    await pngEvidence(bytes)
+    if (input.color !== undefined) {
+      if (!order.outputs.includes(file) || typeof input.color !== 'string' || !/^#[a-f0-9]{6}$/i.test(input.color)) throw new Error('改色需要约定的模型输出与 #RRGGBB 颜色')
+      bytes = await sharp(bytes, { limitInputPixels: 24_000_000 }).tint(input.color).png().toBuffer()
+      texture.source = 'data:image/png;base64,' + bytes.toString('base64')
+      await writeFile(workspace, file, JSON.stringify(model), async () => signal.throwIfAborted())
+    }
+    await writeFile(workspace, output, bytes, async () => signal.throwIfAborted())
+    const saved = await content(workspace, output)
+    const savedModel = await content(workspace, file)
+    if (!saved || !savedModel || JSON.parse(savedModel.toString()).textures[index]?.source !== 'data:image/png;base64,' + saved.toString('base64')) throw new Error('导出的 PNG 与模型内嵌贴图不一致，请重新检查工作副本')
+    return { path: file, texturePath: output, textureIndex: index, ...await pngEvidence(saved), saved: true, location: 'draft' }
+  }
   const reference = skillDirectory && /^skill:references\/(?:[\w.-]+\/)*[\w.-]+\.(?:md|json|txt)$/i.test(file)
   const staged = order.inputs.includes(file) || order.outputs.includes(file)
   let readRoot = workspace
@@ -158,7 +190,7 @@ export async function specialistFile(order: SpecialistOrder & Pick<SpecialistCon
     const source = bytes.toString('utf8')
     return { path:file, text:source.slice(offset,offset+12000), nextOffset: offset+12000 < source.length ? offset+12000 : null }
   }
-  if (images && input.operation === 'write' && /\.png$/i.test(file)) throw new Error('用 save-image 和回执里的 sourcePath 交付 PNG')
+  if (input.operation === 'write' && /\.png$/i.test(file)) throw new Error('PNG 需要二进制交付；建模使用 model-texture，图像使用 save-image')
   if (input.operation !== 'write' || !order.outputs.includes(file) || typeof input.content !== 'string' || input.content.length > 1024*1024) throw new Error('写入需要约定的输出文件和文本内容')
   if (order.projectFile) {
     await order.projectFile(file, input.content)
@@ -319,6 +351,8 @@ export class WorkbenchSpecialists {
   private readonly lifetime = new AbortController()
   private owned = new Map<string, Promise<void>>()
   private results = new Map<string, Receipt>()
+  private readonly channels = new Map<string, DelegatedMessages>()
+  private readonly receiptWrites = new Map<string, Promise<void>>()
   private readonly milestones = new EventEmitter()
   private readonly deliveredReceipts = new Map<string, string>()
   private packPreparation?: string
@@ -402,8 +436,12 @@ export class WorkbenchSpecialists {
     if (hasGeometry(preview) && !preview.warnings.length) return '已保存可编辑草稿，模型卡重开验证通过，共 ' + preview.blockbench!.elements.length + ' 个部件。'
   }
   private async persist(receipt: Receipt) {
-    await writeFile(this.base, 'receipts/' + receipt.id + '.json', JSON.stringify(receipt))
-    this.results.set(receipt.id, receipt)
+    const previous = this.receiptWrites.get(receipt.id) ?? Promise.resolve()
+    const snapshot = JSON.stringify(receipt)
+    const next = previous.catch(() => undefined).then(() => writeFile(this.base, 'receipts/' + receipt.id + '.json', snapshot))
+    this.receiptWrites.set(receipt.id, next)
+    try { await next; this.results.set(receipt.id, receipt) }
+    finally { if (this.receiptWrites.get(receipt.id) === next) this.receiptWrites.delete(receipt.id) }
   }
   private async save(receipt: Receipt) {
     await this.persist(receipt)
@@ -453,7 +491,10 @@ export class WorkbenchSpecialists {
         }
       }
     }
-    if ((receipt.status === 'running' || receipt.status === 'queued') && !running.has(path.join(this.base, id))) receipt.status = 'interrupted'
+    if ((receipt.status === 'running' || receipt.status === 'queued') && !running.has(path.join(this.base, id))) {
+      receipt.status = 'interrupted'
+      for (const message of receipt.messages ?? []) if (message.status === 'pending') message.status = 'undelivered'
+    }
     return receipt
   }
   private async view(r: Receipt, collect = false) {
@@ -463,7 +504,7 @@ export class WorkbenchSpecialists {
     const directory = r.draftFiles?.length || ['ready','draft','completed'].includes(r.status) ? path.join(this.base, 'drafts', r.id) : this.workspace(r)
     const modelCards = r.status === 'completed' ? r.files.filter(file => /\.bbmodel$/i.test(file)).map(file =>
       '[' + path.basename(file) + '](modmind-model:?path=' + encodeURIComponent(file) + ')') : []
-    return { taskId: r.id, key: r.key, skill: r.skill, progress: sealed ? undefined : this.results.get(r.id)?.progress ?? r.progress,
+    return { taskId: r.id, key: r.key, skill: r.skill, messages: r.messages?.length ? r.messages : undefined, progress: sealed ? undefined : this.results.get(r.id)?.progress ?? r.progress,
       outputs: sealed ? undefined : r.outputs.map(file => ({ path: file, sha256: r.projectWrites?.[file]?.next, state: r.status === 'completed' ? 'final' : r.projectWrites?.[file] ? 'written-provisional' : 'pending' })),
       fileMode: r.skill === 'diagnosis' ? 'read-only' : r.fileMode ?? 'draft', status: r.status, model: r.model, files: r.files, modelCards, draftFiles: r.draftFiles, peer: r.peer, sealed: sealed || undefined, summary: sealed ? undefined : r.summary, error: sealed ? undefined : r.error, usage: r.usage,
       ...(Object.keys(r.projectWrites ?? {}).some(file => r.before[file] != null) ? { originalsDirectory: path.relative(this.root, path.join(this.base, 'originals', r.id)).replaceAll('\\', '/') } : {}),
@@ -482,6 +523,12 @@ export class WorkbenchSpecialists {
   async call(input: Record<string, unknown>): Promise<unknown> {
     this.signal.throwIfAborted()
     const op = input.operation
+    if (op === 'message') {
+      const id = text(input.taskId, 64)
+      const channel = this.channels.get(id)
+      if (!channel) throw new Error('该工单未在本轮运行，请先读取其回执')
+      return { taskId: id, message: await channel.post(input.message) }
+    }
     if (op === 'list') {
       const tasks = await this.storedReceipts()
       const rows = await Promise.all(tasks.sort((a,b) => b.startedAt.localeCompare(a.startedAt)).slice(0,32).map(r => this.view(r, true)))
@@ -600,6 +647,19 @@ export class WorkbenchSpecialists {
     if (locks.some(f => leases.has(f))) throw new Error('该文件或专项现场已有负责人，请读取进行中的回执')
     locks.forEach(f => leases.add(f))
     const signal = AbortSignal.any([this.signal, this.lifetime.signal])
+    if (resume) for (const message of r.messages ?? []) if (message.status === 'undelivered') message.status = 'pending'
+    const channel = new DelegatedMessages(r.messages ??= [], async receipt => {
+      if (receipt) {
+        const time = receipt.receivedAt ?? new Date().toISOString()
+        const title = receipt.status === 'received' ? '已收到主代理补充' : '主代理补充未送达'
+        const itemId = 'instruction-' + hash(receipt.text)
+        this.recordTrail(r.id, { kind: 'output', payload: { time, kind: 'tool', content: title, itemId, streamId: itemId,
+          activity: { kind: 'tool', title, status: receipt.status === 'received' ? 'completed' : 'failed', startedAt: time, completedAt: time, detail: receipt.text } } })
+      }
+      await this.persist(r)
+      this.milestones.emit(r.id)
+    })
+    this.channels.set(r.id, channel)
     let publishOnly = resume && r.status === 'ready'
     const ownerPath = 'owners/' + hash(r.key) + '.json'
     let started!: () => void
@@ -618,7 +678,7 @@ export class WorkbenchSpecialists {
           if (!publishOnly) {
             const owner = await content(this.base, ownerPath)
             if (resume && owner && JSON.parse(owner.toString('utf8')).id !== r.id) throw new Error('该专项已进入新一轮，请使用最新回执。原草稿保存在本回执中')
-            if (resume && r.prepared && r.draftFiles?.length === 1) {
+            if (resume && r.prepared && r.draftFiles?.length === 1 && !r.messages?.some(message => message.status !== 'received')) {
               const summary = await this.verifiedFirstDraft(r, snapshot, r.draftFiles[0]).catch(() => undefined)
               if (summary) {
                 r.summary = summary
@@ -697,11 +757,12 @@ export class WorkbenchSpecialists {
               pending = access.then(() => undefined, () => undefined)
               return access
             }
-            const context: SpecialistContext = r.fileMode === 'project' ? { ...r, projectFile } : r
+            const context: SpecialistContext = { ...r, bindInput: channel.bind, ...(r.fileMode === 'project' ? { projectFile } : {}) }
             const result = await this.run(context, workspace, workerSignal, r.model, checkpoint).catch(error => {
               if (draftSummary && !signal.aborted) return { summary: draftSummary, draftOnly: false, usage: undefined }
               throw error
             }).finally(() => { acceptingFiles = false; return pending })
+            if (!await channel.finish()) throw new Error('专项有补充未送达，请读取 messages 并核对草稿后继续')
             signal.throwIfAborted()
             r.summary = result.summary.slice(0,4000); r.usage = result.usage
             if (!r.outputs.length) {
@@ -768,8 +829,9 @@ export class WorkbenchSpecialists {
         }
         r.error = error instanceof Error ? error.message : String(error)
       } finally {
+        this.channels.delete(r.id)
         r.finishedAt = new Date().toISOString()
-        try { await this.save(r) } finally { locks.forEach(f => leases.delete(f)); running.delete(key); this.owned.delete(key) }
+        try { await channel.finish(); await this.save(r) } finally { locks.forEach(f => leases.delete(f)); running.delete(key); this.owned.delete(key) }
       }
     })()
     running.set(key, job); this.owned.set(key, job)
@@ -782,7 +844,7 @@ export class WorkbenchSpecialists {
     const summaries = []
     for (const receipt of unread) {
       const view = await this.view(receipt, true)
-      if (!view.sealed) summaries.push({ taskId: view.taskId, key: view.key, status: view.status, outputs: view.outputs,
+      if (!view.sealed) summaries.push({ taskId: view.taskId, key: view.key, status: view.status, outputs: view.outputs, messages: view.messages?.map(m => ({ text: m.text.slice(0, 240), status: m.status })),
         summary: view.summary?.slice(0, 600), error: view.error?.slice(0, 400) })
     }
     if (summaries.length) return '专员工单已结束，下面是尚未收取的回执。结合验收结果答复；需要详情可用原 taskId 查询。\n' + JSON.stringify(summaries)

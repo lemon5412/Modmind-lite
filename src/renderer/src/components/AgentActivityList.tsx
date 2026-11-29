@@ -1,3 +1,4 @@
+import { preparationLabel } from '../preparationSteps'
 import { useEffect, useRef, useState } from 'react'
 import { Box, Brain, Check, ChevronDown, ChevronRight, CircleAlert, Clock3, FilePlus2, FlaskConical, GitFork, Hammer, Images, Layers, LoaderCircle, Pencil, ScanLine, Search, Shapes, ShieldCheck, SquareTerminal, Sun, Wrench } from 'lucide-react'
 import { ReplyModelCard, ReplyModelDialog, type ReplyModelSelection } from './ReplyModels'
@@ -133,8 +134,8 @@ export function SpecialistProgress({ items, onOpenFile, onOpenSpecialist }: Acti
     const title = receipt?.request || activity.title
     return { item, activity, phase, title, label: labels[phase] }
   })
-  return <section className="specialist-panel" aria-label="专项协作">
-    <header><GitFork size={15} aria-hidden="true" /><strong>专项协作</strong><small>{tasks.filter(task => task.phase === 'completed').length} / {tasks.length} 项完成</small></header>
+  return <details className="specialist-panel" aria-label="专项协作">
+    <summary className="specialist-summary"><GitFork size={14} aria-hidden="true" /><span>专项协作</span><small>{tasks.length === 1 ? tasks[0].label : tasks.filter(task => task.phase === 'completed').length + ' / ' + tasks.length}</small><ChevronRight size={12} /></summary>
     {tasks.map(({ item, activity, phase, title, label }) => {
       const detail = splitSpecialistDetail(activity.detail ?? '')
       const taskId = activity.specialist?.taskId
@@ -158,7 +159,7 @@ export function SpecialistProgress({ items, onOpenFile, onOpenSpecialist }: Acti
         {detail.meta ? <p className="specialist-meta">{detail.meta}</p> : null}
       </div>
     })}
-  </section>
+  </details>
 }
 
 export default function AgentActivityList({ items, preparation, humanizeActivity = value => value, onOpenFile, projectPath, onOpenSpecialist }: ActivityListProps) {
@@ -200,9 +201,9 @@ function ActivitySteps({ items, preparation, humanizeActivity, onOpenFile }: Act
   if (!items.length) return null
   const preparationFailed = preparation && items.at(-1)?.status === 'error'
   const family = toolFamily(current?.activity?.tool)
-  const { title, Icon } = current
-    ? { title: activityTitle(current, current.content.split('\n')[0]), Icon: family ? family.icon : LoaderCircle }
-    : preparation ? { title: preparationFailed ? '项目工具连接失败' : '任务准备', Icon: preparationFailed ? CircleAlert : Wrench } : summary(items)
+  const { title, Icon } = preparation
+    ? { title: preparationFailed ? '项目工具连接失败' : preparationLabel(items, running), Icon: preparationFailed ? CircleAlert : running ? LoaderCircle : Wrench }
+    : current ? { title: activityTitle(current, current.content.split('\n')[0]), Icon: family ? family.icon : LoaderCircle } : summary(items)
   const currentDetail = current?.activity?.detail || current?.activity?.command || current?.content.split('\n')[1] || '正在执行'
   const percent = activityPercent(current?.activity?.progress)
   return <section className={`agent-activity-list${preparation ? ' is-preparation' : ''}`} aria-label={preparation ? '任务准备' : '执行过程'}>

@@ -16,7 +16,10 @@ export function activate(options: { host: NativeFeatureHost; stateDirectory?: st
   const { project, mutable, actions } = shaderFeatureContext(host)
   const bindingDirectory = path.join(options.stateDirectory ?? app.getPath('userData'), 'shader-testing', 'bindings')
   let javaCache: { time: number; homes: DetectedJavaHome[] } | undefined
-  const session = new ShaderSessionService({ currentProject: () => host.requireProject(), bindingDirectory, javaHomes: async () => {
+  const session = new ShaderSessionService({ currentProject: () => host.requireProject(), bindingDirectory, localBinding: project => {
+    const local = host.selectedLocalClient?.(project)
+    return local ? { instancePath: local.game, runtimeRoot: local.library, selectedVersion: local.version } : undefined
+  }, javaHomes: async () => {
     if (javaCache && Date.now() - javaCache.time < 60000) return javaCache.homes
     const preferred = typeof host.readSettings === 'function' ? (await host.readSettings()).javaPreferences.game : ''
     const homes = await detectInstalledJavaHomes(preferred && preferred !== 'auto' ? [preferred] : [])
@@ -25,6 +28,7 @@ export function activate(options: { host: NativeFeatureHost; stateDirectory?: st
     javaCache = { time: Date.now(), homes: selected }; return selected
   }, ...options.sessionDependencies })
   return {
+    supportsLocalLauncher: true,
     dispose: () => session.dispose(),
     projectChanged: (path: string | null) => session.projectChanged(path),
     stopForSignal: (signal: AbortSignal) => session.stopForSignal(signal),

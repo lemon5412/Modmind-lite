@@ -215,6 +215,7 @@ const api: ModMindApi = {
     checkForUpdates: () => invoke('app:checkForUpdates'),
     getUpdateState: () => invoke('app:getUpdateState'),
     downloadUpdate: () => invoke('app:downloadUpdate'),
+    downloadPortableUpdate: (version) => invoke('app:downloadPortableUpdate', version),
     installUpdate: () => invoke('app:installUpdate'),
     updateNow: () => invoke('app:updateNow'),
     reinstallLatest: (confirmed) => invoke('app:reinstallLatest', confirmed),
@@ -626,6 +627,7 @@ const api: ModMindApi = {
       return () => ipcRenderer.removeListener('ai:taskStateChanged', handler)
     },
     getRecovery: (projectPath?: string, conversationId?: string) => invoke('ai:getRecovery', projectPath, conversationId),
+    steer: (project, id, generation, input) => invoke('ai:steer', project, id, generation, input),
     followups: (project, id, generation, action, value) => invoke('ai:followups', project, id, generation, action, value),
     getProjectTaskState: (projectPath?: string, conversationId?: string) => invoke('ai:getProjectTaskState', projectPath, conversationId),
     updateModelSelection: (selection: import('../shared/aiSelection').SurfaceAiSelection, target: { projectPath: string; surface: 'workspace' | 'inspiration'; conversationId: string }) => invoke('ai:updateModelSelection', selection, target),

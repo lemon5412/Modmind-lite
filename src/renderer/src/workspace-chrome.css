@@ -27,6 +27,9 @@
 .more-actions[open] > summary { background: var(--surface-alt); }
 .more-actions-panel { position: absolute; z-index: 30; right: 0; top: calc(100% + 6px); display: grid; gap: 2px; min-width: 176px; width: max-content; max-width: min(280px, calc(100vw - 32px)); max-height: min(400px, 60vh); overflow: auto; padding: 5px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); box-shadow: 0 8px 24px color-mix(in srgb, var(--theme-shadow) 13.33%, transparent); }
 .app-shell .more-actions .more-actions-panel > button { display: flex; align-items: center; justify-content: flex-start; width: 100%; min-height: 34px; height: auto; gap: 9px; padding: 8px 10px; border: 0; border-radius: 4px; background: transparent; color: inherit; text-align: left; font: inherit; font-size: 12px; white-space: normal; box-shadow: none; cursor: pointer; transform: none; }
+.workbench-engine-heading { padding: 5px 10px 2px; color: var(--muted); font-size: 11px; }
+.workbench-engine-option > span { flex: 1; }
+.workbench-engine-divider { width: auto; margin: 3px 6px; border: 0; border-top: 1px solid var(--line); }
 .app-shell .more-actions-panel > button > svg { flex-shrink: 0; }
 .app-shell .more-actions-panel > button:disabled { opacity: .45; cursor: default; }
 .more-actions > summary:focus-visible, .more-actions-panel > button:focus-visible { outline: none; }

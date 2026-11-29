@@ -19,6 +19,7 @@ import { ShaderSessionAgentClient, shaderSessionAgentJar } from './shaderSession
 export interface ShaderSessionDependencies {
   currentProject: () => ProjectInfo | null
   bindingDirectory: string
+  localBinding?: (project: ProjectInfo) => import('./shaderRuntimeEnvironment').ShaderRuntimeBinding | undefined
   javaHomes: () => Promise<DetectedJavaHome[]>
   launch?: typeof launch
   client?: (port: number, pid: number, id: string, secret: string, alive: () => boolean) => ShaderSessionAgentClient
@@ -48,7 +49,10 @@ export class ShaderSessionService {
   isBusy(): boolean { return Boolean(this.session && active(this.session)) }
   async capabilities(project: ProjectInfo): Promise<ShaderRuntimeCapabilities> {
     this.current(project)
-    return shaderRuntimeCapabilities(project, await readRuntimeBinding(this.dependencies.bindingDirectory, project), this.dependencies.javaHomes)
+    return shaderRuntimeCapabilities(project, await this.binding(project), this.dependencies.javaHomes)
+  }
+  private async binding(project: ProjectInfo) {
+    return this.dependencies.localBinding?.(project) ?? readRuntimeBinding(this.dependencies.bindingDirectory, project)
   }
   private current(project: ProjectInfo): void {
     assertShaderProject(project)
@@ -85,7 +89,7 @@ export class ShaderSessionService {
   private message(session: Session, status: ShaderRuntimeSession['status'], message: string): void { session.state.status = status; session.state.message = message }
   private async prepare(session: Session): Promise<void> {
     const signal = session.controller.signal, project = session.project
-    const binding = await readRuntimeBinding(this.dependencies.bindingDirectory, project)
+    const binding = await this.binding(project)
     const capabilities = await shaderRuntimeCapabilities(project, binding, this.dependencies.javaHomes)
     signal.throwIfAborted(); this.current(project)
     if (!capabilities.ready || !binding?.runtimeRoot || !capabilities.java) throw new Error(capabilities.issues.join('；'))
@@ -110,7 +114,7 @@ export class ShaderSessionService {
     await fs.writeFile(configuration, `sessionId=${session.state.sessionId}\nport=${port}\nminecraft=${project.minecraftVersion}\n`, { flag: 'wx' })
     await fs.writeFile(await safeFile(project.path, `${relative}/options.txt`, true), 'pauseOnLostFocus:false\nenableVsync:false\nmaxFps:120\nrenderDistance:8\nsimulationDistance:5\nsoundCategory_master:0.0\n')
     signal.throwIfAborted(); this.current(project)
-    const currentBinding = await readRuntimeBinding(this.dependencies.bindingDirectory, project)
+    const currentBinding = await this.binding(project)
     if (JSON.stringify(currentBinding) !== JSON.stringify(binding)) throw new Error('运行库绑定已变化，请重试')
     this.message(session, 'launching', '正在启动独立 Iris 测试实例')
     const log = createWriteStream(await safeFile(project.path, `${relative}/launcher-console.log`, true))
